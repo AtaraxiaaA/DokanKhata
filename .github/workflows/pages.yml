@@ -1,5 +1,8 @@
 # builds the React app and puts it on github pages (https://ataraxiaaa.github.io/DokanKhata/)
-# runs on every push to main. it's only the frontend: no API or database, so login won't work there
+# runs on every push to main.
+# github pages can't run our API or database, so this job starts them for a minute, saves what
+# every GET endpoint returns (npm run demo:snapshot), and the site reads those files instead.
+# that's the demo: pick a role, look at real sample data, nothing is saved.
 name: Deploy frontend to GitHub Pages
 
 on:
@@ -20,6 +23,20 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.4 # same version as XAMPP
+        env:
+          MYSQL_ROOT_PASSWORD: demo
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pdemo"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_USER: root
+      DB_PASSWORD: demo
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -27,11 +44,24 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Build the web app for /DokanKhata/
+
+      - name: Load the database (schema + sample data)
+        run: npm run db:reset
+
+      - name: Start the API
+        run: |
+          npm run start -w @dokankhata/api > api.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://localhost:3001/api/meta/health && exit 0; sleep 1; done
+          cat api.log; exit 1
+
+      - name: Save the demo data from the API
+        run: npm run demo:snapshot
+
+      - name: Build the web app in demo mode for /DokanKhata/
         run: npm run build -w @dokankhata/web
         env:
           PAGES_BASE: /DokanKhata/
-          VITE_STATIC_PREVIEW: 'true'
+          VITE_DEMO_MODE: 'true'
       # github pages has no SPA fallback, so 404.html = index.html lets links like /DokanKhata/login work
       - run: cp apps/web/dist/index.html apps/web/dist/404.html
       - uses: actions/upload-pages-artifact@v3
