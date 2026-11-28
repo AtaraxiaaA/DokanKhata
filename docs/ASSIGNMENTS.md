@@ -8,7 +8,7 @@ Each stub page already says what it needs and which endpoints to use. If a page 
 |---|---|---|---|
 | **1 (lead)** | Platform, auth, admin, the whole API, all 17 queries, reviews | Landing ✅, Login ✅, Shop Registration ✅, Customer Account Claim ✅, Admin Dashboard ✅, Shop Verification ✅, User Management ✅, Audit Log ✅, Area Risk ✅ | all ✅ |
 | **2** | Credit ledger (the hardest writes) | New Credit Sale (built as the reference; finish & polish), Record Payment, Customer Ledger & Statement, Sales History, Payment History, Adjustments & Write-offs, Disputes, Monthly Statements | Q6, Q7 |
-| **3** | Shop operations, customers, catalog | Shop Dashboard, Customer List, Add/Edit Customer (+guarantor), Product Catalog, Price List & Stock, Staff Management, Shop Settings, Promises, Reminder Queue | Q2, Q4, Q11, Q12, Q16 |
+| **3** | Shop operations, customers, catalog | Shop Dashboard ✅ (built by Member 1), Customer List, Add/Edit Customer (+guarantor), Product Catalog, Price List & Stock, Staff Management, Shop Settings, Promises, Reminder Queue | Q2, Q4, Q11, Q12, Q16 |
 | **4** | Reports, customer portal, payment prototype | Aging, Collection Trends, Top Debtors, Staff Performance, Credit by Product, My Balances, My Statement, Pay Due (bKash/Nagad mock), Raise Dispute, My Trust Score | Q1 ✅, Q5, Q8, Q9, Q10, Q13, Q15, Q17 |
 
 ## Where your files are
@@ -18,10 +18,10 @@ All endpoints are in `apps/api/src/routes/` (built). Your work is in `apps/web/s
 | Member | Pages (`pages/`) | Query hooks to add (`api/queries/`) |
 |---|---|---|
 | 2 | `shop/new-sale.tsx` (polish), `shop/record-payment.tsx`, `shop/customer-ledger.tsx`, `shop/sales-history.tsx`, `shop/payment-history.tsx`, `shop/adjustments.tsx`, `shop/disputes.tsx`, `reports/statements.tsx` | `sales.ts` (extend), `payments.ts`, `ledger.ts`, `adjustments.ts`, `disputes.ts`, `statements.ts` |
-| 3 | `shop/dashboard.tsx`, `shop/customers.tsx`, `shop/customer-form.tsx`, `shop/promises.tsx`, `shop/reminders.tsx`, `shop/staff.tsx`, `shop/settings.tsx`, `catalog/products.tsx`, `catalog/stock.tsx` | `customers.ts` (extend), `products.ts` (extend), `promises.ts`, `reminders.ts`, `staff.ts`, `settings.ts` |
+| 3 | `shop/customers.tsx`, `shop/customer-form.tsx`, `shop/promises.tsx`, `shop/reminders.tsx`, `shop/staff.tsx`, `shop/settings.tsx`, `catalog/products.tsx`, `catalog/stock.tsx` | `customers.ts` (extend), `products.ts` (extend), `promises.ts`, `reminders.ts`, `staff.ts`, `settings.ts` (extend, the dashboard hook is already there) |
 | 4 | `reports/aging.tsx`, `reports/trends.tsx`, `reports/top-debtors.tsx`, `reports/staff-performance.tsx`, `reports/credit-by-product.tsx`, `portal/*` | `reports.ts`, `portal.ts` |
 
-Good pages to copy from: `shop/new-sale.tsx` (lookup + cart + mutation), `admin/users.tsx` (filters + table + paging), `admin/area-risk.tsx` (a chart + table), `public/register.tsx` (a form with zod).
+Good pages to copy from: `shop/dashboard.tsx` (stat cards + lists + loading/empty states), `shop/new-sale.tsx` (lookup + cart + mutation), `admin/users.tsx` (filters + table + paging), `admin/area-risk.tsx` (a chart + table), `public/register.tsx` (a form with zod).
 
 ## Suggested order
 
