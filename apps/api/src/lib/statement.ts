@@ -28,7 +28,7 @@ export async function getStatement(shopCustomerId: number) {
           WHERE cs.shop_customer_id = ?
          UNION ALL
          SELECT p.paid_at, 'payment', p.payment_id, NULL, 2,
-                CONCAT('Payment by ', p.method, IFNULL(CONCAT(' · ', p.trx_ref), '')),
+                CONCAT('Payment by ', ELT(FIELD(p.method, 'cash', 'bkash', 'nagad', 'rocket'), 'cash', 'bKash', 'Nagad', 'Rocket'), IFNULL(CONCAT(' · ', p.trx_ref), '')),
                 0, p.amount, NULL
            FROM payments p
           WHERE p.shop_customer_id = ?
