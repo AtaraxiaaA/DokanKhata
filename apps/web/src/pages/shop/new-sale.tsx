@@ -1,7 +1,7 @@
 // new credit sale. look at this page first if you're building one of the others,
 // it has the whole flow: lookup -> cart -> mutation -> toast, with DB errors shown as-is
 import { useMemo, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import {
   Loader2,
   Minus,
@@ -39,7 +39,9 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 
 export default function NewSalePage() {
   const shop = useShop();
-  const [phoneInput, setPhoneInput] = useState('');
+  // the ledger's "New baki" button sends ?phone= so the customer is already picked
+  const [params] = useSearchParams();
+  const [phoneInput, setPhoneInput] = useState(params.get('phone') ?? '');
   const phone = normalizePhone(phoneInput);
   const lookup = useCustomerLookup(shop.shopId, phone);
   const products = useShopProducts(shop.shopId);
