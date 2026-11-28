@@ -69,7 +69,10 @@ export async function demoFetch(input: RequestInfo | URL, init?: RequestInit): P
 
   if (method !== 'GET') return json({ error: { code: 'DEMO', message: SAVE_MESSAGE } }, 403);
 
-  const role = getDemoRole();
+  // /meta/* (areas, categories) is public, so it works before picking a role too
+  // (the register page needs the area list). every snapshot has it, use the owner's
+  const isPublic = url.pathname.startsWith('/api/meta/');
+  const role = getDemoRole() ?? (isPublic ? 'owner' : null);
   if (!role)
     return json({ error: { code: 'UNAUTHORIZED', message: 'Pick a demo role first' } }, 401);
 
