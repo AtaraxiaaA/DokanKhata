@@ -6,6 +6,8 @@
 graphify-out/
 
 # --- Dependencies & builds ---
+# demo data for the github pages build, made by npm run demo:snapshot
+apps/web/public/demo/
 node_modules/
 dist/
 build/
