@@ -4,16 +4,12 @@
 //   const data = await call(api.shops[':shopId'].customers.$get({ param: { shopId }, query: {} }));
 import type { AppType } from '@dokankhata/api';
 import { hc, type ClientResponse } from 'hono/client';
+import { DEMO_MODE, demoFetch } from './demo';
 
-// the github pages build is just the frontend, there's no API behind it.
-// in that build every call fails straight away with a clear message instead of hitting github's 404
-export const STATIC_PREVIEW = import.meta.env.VITE_STATIC_PREVIEW === 'true';
-const STATIC_MESSAGE =
-  'This is the static preview on GitHub Pages, so there is no server to log in to. Run DokanKhata on your own computer to use it (see the README).';
-
+// on the github pages demo there's no server, so calls are answered from the demo data (see demo.ts)
 export const api = hc<AppType>('/', {
   init: { credentials: 'include' },
-  ...(STATIC_PREVIEW ? { fetch: () => Promise.reject(new Error('static preview')) } : {}),
+  ...(DEMO_MODE ? { fetch: demoFetch } : {}),
 }).api;
 
 export class ApiError extends Error {
@@ -39,7 +35,6 @@ export async function call<R extends AnyRes>(request: Promise<R>): Promise<OkJso
   try {
     res = await request;
   } catch {
-    if (STATIC_PREVIEW) throw new ApiError(0, 'STATIC_PREVIEW', STATIC_MESSAGE);
     throw new ApiError(0, 'NETWORK', 'Cannot reach the server. Is `npm run dev` running?');
   }
   if (res.ok) return (await res.json()) as OkJson<R>;

@@ -1,14 +1,16 @@
 // login page. also a good example of react-hook-form + zod + showing API errors
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Link, useLocation, useNavigate } from 'react-router';
-import { Eye, EyeOff, Loader2, LogIn } from 'lucide-react';
+import { ArrowRight, Eye, EyeOff, Loader2, LogIn } from 'lucide-react';
 import { loginSchema, type LoginInput } from '@dokankhata/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { errorMessage } from '@/api/client';
+import { api, call, errorMessage } from '@/api/client';
+import { DEMO_MODE, DEMO_ROLES, setDemoRole, type DemoRole } from '@/api/demo';
 import { homePathFor, useAuth } from '@/auth/auth';
 
 // demo accounts from the seed (password dokan123), only shown in dev
@@ -19,7 +21,72 @@ const DEMO = [
   { role: 'Admin', who: 'Platform', phone: '01927948204' },
 ];
 
+// github pages demo: no passwords, you just pick who you want to look around as
+function DemoRolePicker() {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState<DemoRole | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const enter = async (role: DemoRole) => {
+    setBusy(role);
+    setError(null);
+    setDemoRole(role);
+    try {
+      const user = await call(api.auth.me.$get());
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
+      qc.setQueryData(['me'], user);
+      navigate(homePathFor(user), { replace: true });
+    } catch (e) {
+      setDemoRole(null);
+      setError(errorMessage(e));
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="space-y-8">
+      <div className="space-y-2">
+        <h1 className="text-2xl font-semibold tracking-tight">Look around</h1>
+        <p className="text-sm text-muted-foreground">
+          Pick who you want to be. No password needed in the demo.
+        </p>
+      </div>
+      <div className="space-y-2">
+        {DEMO_ROLES.map((r) => (
+          <button
+            key={r.role}
+            type="button"
+            disabled={busy !== null}
+            onClick={() => enter(r.role)}
+            className="flex w-full items-center gap-3 rounded-xl border bg-card px-4 py-3 text-left transition-colors hover:bg-accent disabled:opacity-60"
+          >
+            <div className="flex-1">
+              <p className="font-medium">{r.label}</p>
+              <p className="text-xs text-muted-foreground">{r.who}</p>
+            </div>
+            {busy === r.role ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : (
+              <ArrowRight className="size-4 text-muted-foreground" />
+            )}
+          </button>
+        ))}
+      </div>
+      {error && (
+        <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function LoginPage() {
+  return DEMO_MODE ? <DemoRolePicker /> : <PasswordLogin />;
+}
+
+function PasswordLogin() {
   const { login } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();

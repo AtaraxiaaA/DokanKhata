@@ -2,6 +2,7 @@ import { createContext, useContext, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { LoginInput, SessionUser } from '@dokankhata/shared';
 import { api, ApiError, call } from '@/api/client';
+import { DEMO_MODE, setDemoRole } from '@/api/demo';
 
 interface AuthState {
   user: SessionUser | null;
@@ -21,8 +22,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         return await call(api.auth.me.$get());
       } catch (e) {
-        // 401 = not logged in. on the github pages preview there's no server at all, so also nobody
-        if (e instanceof ApiError && (e.status === 401 || e.code === 'STATIC_PREVIEW')) return null;
+        if (e instanceof ApiError && e.status === 401) return null;
         throw e;
       }
     },
@@ -39,7 +39,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     loading: me.isPending,
     login: (input) => loginMut.mutateAsync(input),
     logout: async () => {
-      await call(api.auth.logout.$post()).catch(() => {});
+      if (DEMO_MODE) setDemoRole(null);
+      else await call(api.auth.logout.$post()).catch(() => {});
       // set "me" to null first so the guards redirect straight away, then drop everything
       // else that was cached for this user. (qc.clear() used to remove "me" while the app
       // was still subscribed to it, so the page kept showing the old user)

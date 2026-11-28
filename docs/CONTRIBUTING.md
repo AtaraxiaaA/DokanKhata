@@ -36,6 +36,17 @@ git push -u origin feat/m3-add-customer   # then open a PR to main
 - **PRs:** small (one page or endpoint), at least 1 review, CI-style checks run locally (`typecheck`, `lint`). Member 1 merges.
 - **Never** push directly to `main`. Never commit `.env`.
 
+## The demo on GitHub Pages
+
+Every push to `main` redeploys <https://ataraxiaaa.github.io/DokanKhata/>. The workflow starts MariaDB and the API, runs `npm run demo:snapshot` (saves what every GET endpoint returns as each demo role), and builds the app in demo mode, which reads those files instead of a server.
+
+So when your page is merged, it shows up in the demo with real sample data automatically. Two things to know:
+- New GET endpoints are picked up on their own. If yours has a new `:param` (not `shopCustomerId`, `saleId` or `paymentId`), add how to fill it in `RESOLVE` in `scripts/snapshot-api.ts`, otherwise it's skipped (the script prints a warning).
+- Filters fall back to the unfiltered result unless the exact one is in `VARIANTS` in that file. Add the ones your page uses most.
+- Saving anything in the demo shows "nothing is saved". That's expected.
+
+To try the demo locally: `npm run demo:snapshot` (with the API running), then `PAGES_BASE=/DokanKhata/ VITE_DEMO_MODE=true npm run build -w @dokankhata/web` and `npx vite preview --base /DokanKhata/` in `apps/web`.
+
 ## Changing the database
 
 The schema is shared by everyone, so DB changes need extra care.

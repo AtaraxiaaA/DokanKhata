@@ -21,6 +21,8 @@ import {
 import { Separator } from '@/components/ui/separator';
 import { ThemeToggle } from '@/components/app/theme-toggle';
 import { UserMenu } from '@/components/app/user-menu';
+import { Pill } from '@/components/app/status-badge';
+import { DEMO_MODE } from '@/api/demo';
 
 export interface NavItem {
   label: string;
@@ -82,6 +84,7 @@ export function AppShell({
           <SidebarTrigger className="-ml-1" />
           <Separator orientation="vertical" className="mr-1 data-[orientation=vertical]:h-4" />
           <div className="flex flex-1 items-center gap-2">{topbar}</div>
+          {DEMO_MODE && <Pill t="amber">Demo · nothing is saved</Pill>}
           <ThemeToggle />
           <UserMenu />
         </header>

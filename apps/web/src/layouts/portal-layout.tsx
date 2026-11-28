@@ -4,6 +4,8 @@ import { BadgeCheck, FileText, Home, Wallet } from 'lucide-react';
 import { Logo } from '@/components/app/logo';
 import { ThemeToggle } from '@/components/app/theme-toggle';
 import { UserMenu } from '@/components/app/user-menu';
+import { Pill } from '@/components/app/status-badge';
+import { DEMO_MODE } from '@/api/demo';
 import { cn } from '@/lib/utils';
 
 const tabs = [
@@ -37,6 +39,7 @@ export function PortalLayout() {
             ))}
           </nav>
           <div className="ml-auto flex items-center gap-1">
+            {DEMO_MODE && <Pill t="amber">Demo</Pill>}
             <ThemeToggle />
             <UserMenu />
           </div>
