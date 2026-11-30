@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { SHOP_TYPES, type UserRole } from '../enums';
+import { SHOP_TYPES, type AdminRole, type UserRole } from '../enums';
 import { phoneSchema } from './common';
 
 export const loginSchema = z.object({
@@ -28,6 +28,8 @@ export interface SessionUser {
   role: UserRole;
   // only set for customer logins
   customerId: number | null;
+  // only set for admin logins (admin_profiles.admin_role)
+  adminRole: AdminRole | null;
   shops: ShopMembership[];
 }
 
@@ -70,3 +72,34 @@ export const claimSchema = z.object({
   password: z.string().min(8, 'Use at least 8 characters').max(72),
 });
 export type ClaimInput = z.input<typeof claimSchema>;
+
+// PATCH /account: your own name and email
+export const updateProfileSchema = z.object({
+  fullName: z.string().trim().min(3, 'Enter your full name').max(100),
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email('Enter a valid email')
+    .max(120)
+    .optional()
+    .or(z.literal('')),
+});
+export type UpdateProfileInput = z.input<typeof updateProfileSchema>;
+
+// POST /account/password
+export const changePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1, 'Enter your current password'),
+    newPassword: z.string().min(8, 'Use at least 8 characters').max(72),
+    confirmPassword: z.string(),
+  })
+  .refine((v) => v.newPassword === v.confirmPassword, {
+    message: "The passwords don't match",
+    path: ['confirmPassword'],
+  })
+  .refine((v) => v.newPassword !== v.currentPassword, {
+    message: 'Pick a password you are not using now',
+    path: ['newPassword'],
+  });
+export type ChangePasswordInput = z.input<typeof changePasswordSchema>;

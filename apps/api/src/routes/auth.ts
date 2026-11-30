@@ -5,25 +5,55 @@ import {
   claimStartSchema,
   loginSchema,
   normalizePhone,
+  parseDbDate,
   PHONE_REGEX,
   registerShopSchema,
+  type LoginFailureReason,
   type UserRole,
 } from '@dokankhata/shared';
 import { execute, query, queryOne, withTx } from '../db';
 import { AppError } from '../errors';
 import { requireAuth } from '../auth/guards';
-import { buildSessionUser, createSession, destroySession } from '../auth/session';
+import { buildSessionUser, clientInfo, createSession, destroySession } from '../auth/session';
+import { getPlatformSettings } from '../lib/platform';
 import type { AppEnv } from '../lib/env-types';
 import { hashPassword, verifyPassword } from '../lib/password';
 import { validate } from '../lib/validate';
 
 export const authRoutes = new Hono<AppEnv>()
   // POST /api/auth/login - { identifier: phone or email, password }
+  // every try is saved in login_events. after too many wrong passwords in a row the
+  // account is locked for a while (fn_login_locked_until reads platform_settings)
   .post('/login', validate('json', loginSchema), async (c) => {
     const { identifier, password } = c.req.valid('json');
     const phone = normalizePhone(identifier);
     const byPhone = PHONE_REGEX.test(phone);
     const sqlColumn = byPhone ? 'phone' : 'email'; // fixed column name, never user input
+    const ident = byPhone ? phone : identifier.trim().toLowerCase();
+    const { ip, userAgent } = clientInfo(c);
+    const logAttempt = (userId: number | null, reason: LoginFailureReason | null) =>
+      execute(
+        `INSERT INTO login_events (user_id, identifier, success, failure_reason, ip_address, user_agent)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [userId, ident.slice(0, 120), reason ? 0 : 1, reason, ip, userAgent],
+      );
+
+    const locked = await queryOne<{ until: string | null }>(
+      'SELECT fn_login_locked_until(?) AS until',
+      [ident],
+    );
+    if (locked?.until) {
+      await logAttempt(null, 'locked');
+      const mins = Math.max(
+        1,
+        Math.ceil((parseDbDate(locked.until).getTime() - Date.now()) / 60000),
+      );
+      throw new AppError(
+        429,
+        'LOCKED',
+        `Too many wrong passwords. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`,
+      );
+    }
 
     const user = await queryOne<{
       userId: number;
@@ -36,19 +66,25 @@ export const authRoutes = new Hono<AppEnv>()
     }>(
       `SELECT user_id, full_name, phone, email, role, status, password_hash
          FROM users WHERE ${sqlColumn} = ?`,
-      [byPhone ? phone : identifier.toLowerCase()],
+      [ident],
     );
 
     // same message for wrong phone and wrong password so nobody can check which numbers exist
-    if (!user || !(await verifyPassword(password, user.passwordHash)))
+    if (!user || !(await verifyPassword(password, user.passwordHash))) {
+      await logAttempt(user?.userId ?? null, user ? 'bad_password' : 'unknown_user');
       throw new AppError(401, 'BAD_CREDENTIALS', 'Wrong phone/email or password');
-    if (user.status !== 'active')
+    }
+    if (user.status !== 'active') {
+      await logAttempt(user.userId, 'suspended');
+      const { supportPhone } = await getPlatformSettings();
       throw new AppError(
         403,
         'SUSPENDED',
-        'This account is suspended. Contact DokanKhata support.',
+        `This account is suspended. Call DokanKhata support on ${supportPhone}.`,
       );
+    }
 
+    await logAttempt(user.userId, null);
     await createSession(c, user.userId);
     await execute('UPDATE users SET last_login_at = NOW() WHERE user_id = ?', [user.userId]);
     return c.json(await buildSessionUser(user));
@@ -68,6 +104,13 @@ export const authRoutes = new Hono<AppEnv>()
   // until an admin approves it, but the owner can log in and look around straight away
   .post('/register-shop', validate('json', registerShopSchema), async (c) => {
     const { owner, shop } = c.req.valid('json');
+    const platform = await getPlatformSettings();
+    if (!platform.registrationsOpen)
+      throw new AppError(
+        403,
+        'CLOSED',
+        `New shop sign-ups are paused right now. Call ${platform.supportPhone} to get on the list.`,
+      );
 
     const taken = await queryOne<{ userId: number }>('SELECT user_id FROM users WHERE phone = ?', [
       owner.phone,
@@ -92,8 +135,9 @@ export const authRoutes = new Hono<AppEnv>()
         conn,
       );
       await execute(
-        `INSERT INTO shops (owner_user_id, area_id, name, shop_type, trade_licence_no, address, phone)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO shops (owner_user_id, area_id, name, shop_type, trade_licence_no, address, phone,
+                            email, default_credit_limit, default_due_days)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           u.insertId,
           shop.areaId,
@@ -102,6 +146,9 @@ export const authRoutes = new Hono<AppEnv>()
           shop.tradeLicenceNo || null,
           shop.address,
           shop.phone || owner.phone,
+          owner.email || null,
+          platform.newShopCreditLimit,
+          Math.min(90, Math.max(1, platform.newShopDueDays)),
         ],
         conn,
       );

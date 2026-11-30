@@ -3,33 +3,37 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import type { SessionUser, ShopMembership, UserRole } from '@dokankhata/shared';
+import type { AdminRole, SessionUser, ShopMembership, UserRole } from '@dokankhata/shared';
 import { env } from '../env';
 import { execute, query, queryOne } from '../db';
+import { getPlatformSettings } from '../lib/platform';
 
 export const SESSION_COOKIE = 'dk_session';
 
-const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
+export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
+
+// ip and browser of the request, saved with sessions and login attempts
+export const clientInfo = (c: Context) => ({
+  ip: c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? null,
+  userAgent: c.req.header('user-agent')?.slice(0, 255) ?? null,
+});
 
 export async function createSession(c: Context, userId: number): Promise<void> {
   const token = randomBytes(32).toString('base64url');
+  // admins can change how long a login lasts (platform settings), the env value is the fallback
+  const days = (await getPlatformSettings()).sessionDays || env.SESSION_DAYS;
+  const { ip, userAgent } = clientInfo(c);
   await execute(
     `INSERT INTO user_sessions (session_id, user_id, expires_at, ip_address, user_agent)
      VALUES (?, ?, NOW() + INTERVAL ? DAY, ?, ?)`,
-    [
-      hashToken(token),
-      userId,
-      env.SESSION_DAYS,
-      c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? null,
-      c.req.header('user-agent')?.slice(0, 255) ?? null,
-    ],
+    [hashToken(token), userId, days, ip, userAgent],
   );
   setCookie(c, SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: 'Lax',
     secure: env.COOKIE_SECURE,
     path: '/',
-    maxAge: env.SESSION_DAYS * 86400,
+    maxAge: days * 86400,
   });
 }
 
@@ -49,8 +53,11 @@ interface UserRow {
   sessionId: string;
 }
 
-// returns the logged-in user or null (expired sessions and suspended users count as logged out)
-export async function loadSessionUser(c: Context): Promise<SessionUser | null> {
+// returns the logged-in user (and which session row it came from) or null.
+// expired sessions and suspended users count as logged out
+export async function loadSessionUser(
+  c: Context,
+): Promise<{ user: SessionUser; sessionId: string } | null> {
   const token = getCookie(c, SESSION_COOKIE);
   if (!token) return null;
   const row = await queryOne<UserRow>(
@@ -69,7 +76,7 @@ export async function loadSessionUser(c: Context): Promise<SessionUser | null> {
     [row.sessionId],
   );
 
-  return buildSessionUser(row);
+  return { user: await buildSessionUser(row), sessionId: row.sessionId };
 }
 
 export async function buildSessionUser(
@@ -94,6 +101,14 @@ export async function buildSessionUser(
     [u.userId, u.userId, u.userId],
   );
 
+  const admin =
+    u.role === 'admin'
+      ? await queryOne<{ adminRole: AdminRole }>(
+          'SELECT admin_role FROM admin_profiles WHERE user_id = ?',
+          [u.userId],
+        )
+      : null;
+
   const customer =
     u.role === 'customer'
       ? await queryOne<{ customerId: number }>(
@@ -109,6 +124,7 @@ export async function buildSessionUser(
     email: u.email,
     role: u.role,
     customerId: customer?.customerId ?? null,
+    adminRole: admin?.adminRole ?? null,
     shops: shops.map((s) => ({ ...s, canGiveCredit: s.canGiveCredit === 1 })),
   };
 }
