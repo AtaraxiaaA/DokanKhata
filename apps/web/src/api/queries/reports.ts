@@ -1,4 +1,4 @@
-// react-query hooks for the shop reports (aging, top debtors, trend, festival, staff...)
+// react-query hooks for the shop reports (aging, top debtors, trend, festival, staff, products)
 import { useQuery } from '@tanstack/react-query';
 import { api, call } from '@/api/client';
 
@@ -9,6 +9,8 @@ export const reportKeys = {
   trend: (shopId: number, months: number) => ['reports', shopId, 'trend', months] as const,
   festival: (shopId: number) => ['reports', shopId, 'festival'] as const,
   staff: (shopId: number) => ['reports', shopId, 'staff'] as const,
+  products: (shopId: number, from: string, to: string) =>
+    ['reports', shopId, 'products', from, to] as const,
 };
 
 export function useAgingReport(shopId: number) {
@@ -59,5 +61,19 @@ export function useStaffReport(shopId: number) {
     queryKey: reportKeys.staff(shopId),
     queryFn: () =>
       call(api.shops[':shopId'].reports.staff.$get({ param: { shopId: String(shopId) }, query: {} })),
+  });
+}
+
+// from / to look like '2026-10-01'. Empty string means "no limit".
+export function useProductReport(shopId: number, from = '', to = '') {
+  return useQuery({
+    queryKey: reportKeys.products(shopId, from, to),
+    queryFn: () =>
+      call(
+        api.shops[':shopId'].reports.products.$get({
+          param: { shopId: String(shopId) },
+          query: { ...(from ? { from } : {}), ...(to ? { to } : {}) },
+        }),
+      ),
   });
 }
