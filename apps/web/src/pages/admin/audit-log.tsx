@@ -1,5 +1,5 @@
-// audit log: every change to a credit limit, due days or account status.
-// the trigger on shop_customers writes these, so they can't be skipped from the app
+// audit log: credit limit and account changes, shop status, verification decisions,
+// user and admin changes, platform settings. triggers write these, so the app can't skip them
 import { useMemo, useState } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
 import { ArrowRight, History } from 'lucide-react';
@@ -7,6 +7,14 @@ import { formatDateTime, formatTaka } from '@dokankhata/shared';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Pill } from '@/components/app/status-badge';
 import { useAuditLog } from '@/api/queries/admin';
 import { DataTable } from '@/components/app/data-table';
 import { PageHeader } from '@/components/app/page-header';
@@ -20,12 +28,44 @@ const FIELD_LABEL: Record<string, string> = {
   due_days: 'Due days',
   status: 'Status',
   blocked_reason: 'Block reason',
+  status_note: 'Reason',
+  name: 'Name',
+  full_name: 'Name',
+  email: 'Email',
+  trade_licence_no: 'Trade licence',
+  default_credit_limit: 'Default limit',
+  default_due_days: 'Default due days',
+  accept_bkash: 'Takes bKash',
+  accept_nagad: 'Takes Nagad',
+  accept_rocket: 'Takes Rocket',
+  reminders_enabled: 'Reminders',
+  password_changed: 'Password changed',
+  admin_role: 'Admin role',
+  job_title: 'Job title',
+  added_by: 'Added by (user #)',
+  review_note: 'Comment',
+  flagged_sections: 'Flagged',
+  shop_id: 'Shop #',
+  setting_key: 'Setting',
+  value: 'Value',
 };
+
+// what each table is about, for the filter and the pill on each row
+const TABLES: Record<string, { label: string; tone: 'blue' | 'green' | 'amber' | 'red' | 'gray' }> =
+  {
+    shop_customers: { label: 'Customer account', tone: 'blue' },
+    shops: { label: 'Shop', tone: 'green' },
+    shop_verifications: { label: 'Verification', tone: 'amber' },
+    users: { label: 'User', tone: 'gray' },
+    admin_profiles: { label: 'Admin team', tone: 'red' },
+    platform_settings: { label: 'Platform setting', tone: 'gray' },
+  };
 
 function show(key: string, v: unknown) {
   if (v === null || v === undefined || v === '') return '—';
-  if (key === 'credit_limit') return formatTaka(Number(v));
-  if (key === 'due_days') return `${v} days`;
+  if (key === 'credit_limit' || key === 'default_credit_limit') return formatTaka(Number(v));
+  if (key === 'due_days' || key === 'default_due_days') return `${v} days`;
+  if (typeof v === 'boolean' || v === 0 || v === 1) return v ? 'yes' : 'no';
   return String(v);
 }
 
@@ -37,8 +77,11 @@ function Changes({
   oldValue: Record<string, unknown> | null;
   newValue: Record<string, unknown> | null;
 }) {
+  // a new row (INSERT) has no old value, so show all of it. the setting name never "changes"
   const keys = Object.keys({ ...oldValue, ...newValue }).filter(
-    (k) => JSON.stringify(oldValue?.[k]) !== JSON.stringify(newValue?.[k]),
+    (k) =>
+      (k === 'setting_key' && newValue?.[k]) ||
+      JSON.stringify(oldValue?.[k]) !== JSON.stringify(newValue?.[k]),
   );
   if (!keys.length) return <span className="text-muted-foreground">No visible change</span>;
   return (
@@ -60,10 +103,11 @@ function Changes({
 }
 
 export default function AuditLogPage() {
+  const [table, setTable] = useState('all');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [offset, setOffset] = useState(0);
-  const log = useAuditLog({ from, to, offset });
+  const log = useAuditLog({ table: table === 'all' ? undefined : table, from, to, offset });
 
   const columns = useMemo<ColumnDef<LogRow>[]>(
     () => [
@@ -78,17 +122,25 @@ export default function AuditLogPage() {
       },
       {
         id: 'account',
-        header: 'Account',
-        cell: ({ row }) => (
-          <div>
-            <p className="font-medium">
-              {row.original.customerName ?? `#${row.original.recordId}`}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {row.original.shopName ?? row.original.tableName}
-            </p>
-          </div>
-        ),
+        header: 'About',
+        cell: ({ row }) => {
+          const r = row.original;
+          const t = TABLES[r.tableName];
+          const who =
+            r.customerName ??
+            r.userName ??
+            (r.tableName === 'platform_settings' ? 'Platform' : r.shopName) ??
+            `#${r.recordId}`;
+          return (
+            <div className="space-y-1">
+              <p className="font-medium">{who}</p>
+              <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                <Pill t={t?.tone ?? 'gray'}>{t?.label ?? r.tableName}</Pill>
+                {r.customerName && r.shopName}
+              </p>
+            </div>
+          );
+        },
       },
       {
         id: 'change',
@@ -112,10 +164,35 @@ export default function AuditLogPage() {
     <div>
       <PageHeader
         title="Audit log"
-        description="Every change to a customer's credit limit, due days or account status, with who made it. Rows here can't be edited."
+        description="Who changed what: credit limits and blocks, shop status, verification decisions, user and admin changes, platform settings. Rows here can't be edited."
       />
 
       <div className="mb-4 flex flex-wrap items-end gap-3">
+        <div className="space-y-1.5">
+          <Label className="text-xs text-muted-foreground">What</Label>
+          <Select
+            value={table}
+            onValueChange={(v) => {
+              setTable(v);
+              setOffset(0);
+            }}
+          >
+            <SelectTrigger className="w-48">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Everything</SelectItem>
+              {Object.entries(TABLES).map(([k, t]) => (
+                <SelectItem key={k} value={k}>
+                  {t.label}
+                  {log.data?.tables.find((x) => x.tableName === k)?.n
+                    ? ` (${log.data.tables.find((x) => x.tableName === k)!.n})`
+                    : ''}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         <div className="space-y-1.5">
           <Label htmlFor="from" className="text-xs text-muted-foreground">
             From

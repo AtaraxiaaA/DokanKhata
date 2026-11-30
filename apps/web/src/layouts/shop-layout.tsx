@@ -139,7 +139,18 @@ export function ShopLayout() {
       nav={nav}
       topbar={
         <>
-          {shop.shopStatus === 'pending' && <Pill t="amber">Waiting for admin verification</Pill>}
+          {shop.shopStatus === 'pending' && (
+            <Link to={`${b}/settings?tab=verification`} className="min-w-0">
+              <Pill t="amber" className="hover:opacity-80">
+                <span className="hidden sm:inline">Not verified yet · </span>Get verified
+              </Pill>
+            </Link>
+          )}
+          {shop.shopStatus === 'suspended' && (
+            <Link to={`${b}/settings?tab=verification`} className="min-w-0">
+              <Pill t="red">Suspended</Pill>
+            </Link>
+          )}
           <div className="ml-auto" />
           {shop.canGiveCredit && (
             <Button asChild size="sm" className="hidden sm:inline-flex">

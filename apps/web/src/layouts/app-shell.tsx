@@ -4,6 +4,7 @@ import { NavLink, Outlet, useLocation } from 'react-router';
 import type { LucideIcon } from 'lucide-react';
 import {
   Sidebar,
+  SidebarMenuBadge,
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
@@ -21,6 +22,7 @@ import {
 import { Separator } from '@/components/ui/separator';
 import { ThemeToggle } from '@/components/app/theme-toggle';
 import { UserMenu } from '@/components/app/user-menu';
+import { AnnouncementBanner } from '@/components/app/announcement-banner';
 import { Pill } from '@/components/app/status-badge';
 import { DEMO_MODE } from '@/api/demo';
 
@@ -30,6 +32,8 @@ export interface NavItem {
   icon: LucideIcon;
   // exact match only (for index routes)
   end?: boolean;
+  // small count on the right, e.g. requests waiting
+  badge?: number;
 }
 export interface NavGroup {
   label?: string;
@@ -69,6 +73,11 @@ export function AppShell({
                           <span>{item.label}</span>
                         </NavLink>
                       </SidebarMenuButton>
+                      {item.badge !== undefined && (
+                        <SidebarMenuBadge className="bg-destructive/12 text-destructive">
+                          {item.badge}
+                        </SidebarMenuBadge>
+                      )}
                     </SidebarMenuItem>
                   ))}
                 </SidebarMenu>
@@ -89,6 +98,7 @@ export function AppShell({
           <UserMenu />
         </header>
         <main className="mx-auto w-full max-w-7xl min-w-0 flex-1 p-4 md:p-8">
+          <AnnouncementBanner className="mb-6" />
           <Outlet />
         </main>
       </SidebarInset>

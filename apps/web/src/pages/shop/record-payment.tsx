@@ -23,6 +23,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError, errorMessage } from '@/api/client';
 import { useCustomerLookup } from '@/api/queries/customers';
 import { usePaymentPreview, useRecordPayment } from '@/api/queries/payments';
+import { useShopSettings } from '@/api/queries/settings';
 import { CustomerRiskCard } from '@/components/app/customer-risk-card';
 import { MethodBadge } from '@/components/app/ledger-sheets';
 import { Money } from '@/components/app/money';
@@ -68,6 +69,24 @@ export default function RecordPaymentPage() {
   const debouncedAmount = useDebounced(amount, 300);
   const preview = usePaymentPreview(shop.shopId, account?.shopCustomerId, debouncedAmount);
   const pay = useRecordPayment(shop.shopId);
+  // only the methods the shop takes (Settings > Payments). the DB refuses the others anyway
+  const settings = useShopSettings(shop.shopId).data;
+  const methods = PAYMENT_METHODS.filter(
+    (m) =>
+      !settings ||
+      m === 'cash' ||
+      (m === 'bkash' && settings.acceptBkash) ||
+      (m === 'nagad' && settings.acceptNagad) ||
+      (m === 'rocket' && settings.acceptRocket),
+  );
+  const walletNumber =
+    method === 'bkash'
+      ? settings?.bkashNumber
+      : method === 'nagad'
+        ? settings?.nagadNumber
+        : method === 'rocket'
+          ? settings?.rocketNumber
+          : null;
 
   const payable = preview.data?.payable;
   const tooMuch = payable !== undefined && amount > payable + 0.001;
@@ -217,7 +236,7 @@ export default function RecordPaymentPage() {
               <div className="space-y-2">
                 <Label className="text-sm font-medium">3 · Paid by</Label>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {PAYMENT_METHODS.map((m) => (
+                  {methods.map((m) => (
                     <button
                       key={m}
                       type="button"
@@ -248,6 +267,13 @@ export default function RecordPaymentPage() {
                     maxLength={40}
                   />
                   <p className="text-xs text-muted-foreground">
+                    {walletNumber && (
+                      <>
+                        Customer sends to your {PAYMENT_METHOD_LABEL[method]} number{' '}
+                        <span className="tabular font-medium text-foreground">{walletNumber}</span>
+                        .{' '}
+                      </>
+                    )}
                     Each TrxID can only be used once, so the same payment can’t be entered twice.
                   </p>
                 </div>
@@ -269,7 +295,12 @@ export default function RecordPaymentPage() {
         {/* ------------ right: preview, or the receipt after saving ------------ */}
         <aside className="min-w-0 lg:sticky lg:top-20 lg:self-start">
           {receipt ? (
-            <ReceiptCard receipt={receipt} shopId={shop.shopId} onAnother={startOver} />
+            <ReceiptCard
+              receipt={receipt}
+              shopId={shop.shopId}
+              note={settings?.receiptNote ?? null}
+              onAnother={startOver}
+            />
           ) : (
             <Card className="gap-0 p-0">
               <div className="border-b px-5 py-4">
@@ -340,10 +371,13 @@ export default function RecordPaymentPage() {
 function ReceiptCard({
   receipt,
   shopId,
+  note,
   onAnother,
 }: {
   receipt: Receipt;
   shopId: number;
+  // Settings > Reminders & receipts
+  note: string | null;
   onAnother: () => void;
 }) {
   const { payment, allocations } = receipt;
@@ -379,6 +413,11 @@ function ReceiptCard({
           </li>
         ))}
       </ul>
+      {note && (
+        <p className="border-t border-dashed px-5 py-3 text-center text-sm text-muted-foreground">
+          {note}
+        </p>
+      )}
       <div className="flex flex-wrap gap-2 border-t p-4">
         <Button onClick={onAnother}>
           <Wallet /> Record another

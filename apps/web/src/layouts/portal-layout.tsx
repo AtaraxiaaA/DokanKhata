@@ -4,6 +4,7 @@ import { BadgeCheck, FileText, Home, Wallet } from 'lucide-react';
 import { Logo } from '@/components/app/logo';
 import { ThemeToggle } from '@/components/app/theme-toggle';
 import { UserMenu } from '@/components/app/user-menu';
+import { AnnouncementBanner } from '@/components/app/announcement-banner';
 import { Pill } from '@/components/app/status-badge';
 import { DEMO_MODE } from '@/api/demo';
 import { cn } from '@/lib/utils';
@@ -46,6 +47,7 @@ export function PortalLayout() {
         </div>
       </header>
       <main className="mx-auto max-w-5xl p-4 md:p-8">
+        <AnnouncementBanner className="mb-6" />
         <Outlet />
       </main>
       <nav className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t bg-background/95 backdrop-blur md:hidden">

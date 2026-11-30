@@ -1,6 +1,6 @@
 // Price list & stock page — editable table of this shop's products.
 // Manager/owner only for edits. Low stock rows are highlighted.
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -146,7 +146,7 @@ export default function StockPage() {
     [products.data],
   );
 
-  const SortIcon = ({ k }: { k: SortKey }) =>
+  const sortIcon = (k: SortKey) =>
     sort.key === k ? (
       sort.dir === 'asc' ? (
         <ChevronUp className="ml-1 inline size-3" />
@@ -215,25 +215,25 @@ export default function StockPage() {
                     className="cursor-pointer select-none"
                     onClick={() => toggleSort('name')}
                   >
-                    Product <SortIcon k="name" />
+                    Product {sortIcon('name')}
                   </TableHead>
                   <TableHead
                     className="cursor-pointer select-none"
                     onClick={() => toggleSort('category')}
                   >
-                    Category <SortIcon k="category" />
+                    Category {sortIcon('category')}
                   </TableHead>
                   <TableHead
                     className="cursor-pointer select-none text-right"
                     onClick={() => toggleSort('sellPrice')}
                   >
-                    Price <SortIcon k="sellPrice" />
+                    Price {sortIcon('sellPrice')}
                   </TableHead>
                   <TableHead
                     className="cursor-pointer select-none text-right"
                     onClick={() => toggleSort('stockQty')}
                   >
-                    Stock <SortIcon k="stockQty" />
+                    Stock {sortIcon('stockQty')}
                   </TableHead>
                   <TableHead className="text-right">Reorder at</TableHead>
                   <TableHead className="text-center">Track</TableHead>

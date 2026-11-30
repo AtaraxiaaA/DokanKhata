@@ -1,5 +1,5 @@
 import { LogOut, UserRound } from 'lucide-react';
-import { useNavigate } from 'react-router';
+import { useNavigate, useParams } from 'react-router';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import {
@@ -23,7 +23,15 @@ export const initials = (name: string) =>
 export function UserMenu() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const { shopId } = useParams();
   if (!user) return null;
+  // each part of the app has its own "my account" page
+  const accountPath =
+    user.role === 'admin'
+      ? '/admin/account'
+      : user.role === 'customer'
+        ? '/me/account'
+        : `/shop/${shopId ?? user.shops[0]?.shopId}/settings?tab=account`;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -44,8 +52,8 @@ export function UserMenu() {
           <p className="tabular text-xs text-muted-foreground">{user.phone}</p>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        <DropdownMenuItem disabled>
-          <UserRound /> Profile (coming soon)
+        <DropdownMenuItem onClick={() => navigate(accountPath)}>
+          <UserRound /> My account
         </DropdownMenuItem>
         <DropdownMenuItem
           onClick={async () => {

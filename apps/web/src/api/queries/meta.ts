@@ -9,3 +9,12 @@ export function useAreas() {
     staleTime: Infinity,
   });
 }
+
+// public platform switches (is registration open, support contacts)
+export function usePlatformInfo() {
+  return useQuery({
+    queryKey: ['meta', 'platform'],
+    queryFn: () => call(api.meta.platform.$get()),
+    staleTime: 5 * 60_000,
+  });
+}
