@@ -12,6 +12,7 @@ const count = (re) => (schema.match(re) || []).length;
 const tables = count(/^CREATE TABLE /gm);
 const views = count(/^CREATE VIEW /gm);
 const procs = count(/^CREATE PROCEDURE /gm);
+const funcs = count(/^CREATE FUNCTION /gm);
 const triggers = count(/^CREATE TRIGGER /gm);
 const events = count(/^CREATE EVENT /gm);
 
@@ -23,7 +24,7 @@ const header = `-- =============================================================
 --         click "Import" at the top WITHOUT selecting a database >
 --         choose this file > Go.     (or: npm run db:reset)
 --  It drops and rebuilds the \`dokankhata\` database: ${tables} tables, ${views} views,
---  ${procs} procedures, ${triggers} triggers, ${events} events, then loads the sample data.
+--  ${procs} procedures, ${funcs} function, ${triggers} triggers, ${events} events, then loads the sample data.
 --  Every demo login uses the password  dokan123
 -- =====================================================================
 

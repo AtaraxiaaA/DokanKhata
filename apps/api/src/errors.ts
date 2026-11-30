@@ -32,6 +32,16 @@ const CHECK_MESSAGES: Record<string, string> = {
   ck_shop_customers_blocked: 'Give a reason when blocking a customer',
   ck_shop_customers_due_days: 'Due days must be between 1 and 90',
   ck_shop_products_stock: 'Stock cannot go below 0',
+  ck_shops_wallets: 'Enter valid wallet numbers (bKash/Nagad 11 digits, Rocket 12)',
+  ck_shops_reminder_days: 'Reminder days are out of range',
+  ck_shop_verifications_nid: 'NID must be 10, 13 or 17 digits',
+  ck_shop_verifications_tin: 'e-TIN must be 12 digits',
+  ck_shop_verifications_licence: 'Add the licence authority and expiry date',
+  ck_shop_verifications_expiry: 'The licence has already expired',
+  ck_shop_verifications_year: 'Enter a real year',
+  ck_platform_settings_bool: 'That setting is on/off only',
+  ck_platform_settings_int: 'That setting must be a whole number',
+  ck_announcements_window: 'The end has to be after the start',
 };
 
 const UNIQUE_MESSAGES: Record<string, string> = {
@@ -43,6 +53,7 @@ const UNIQUE_MESSAGES: Record<string, string> = {
   uk_shops_trade_licence: 'This trade licence is already registered',
   uk_disputes_one_open_per_sale: 'This sale already has an open dispute',
   uk_shop_products_shop_product: 'This product is already in your price list',
+  uk_shop_verifications_open: 'Your shop already has a request waiting for review',
 };
 
 interface MysqlError {

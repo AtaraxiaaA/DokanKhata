@@ -2,6 +2,7 @@
 import { Hono } from 'hono';
 import { query, queryOne } from '../db';
 import type { AppEnv } from '../lib/env-types';
+import { getPlatformSettings } from '../lib/platform';
 
 export const metaRoutes = new Hono<AppEnv>()
   // GET /api/meta/health - is the DB up, and is the event scheduler on
@@ -26,6 +27,18 @@ export const metaRoutes = new Hono<AppEnv>()
       ),
     ),
   )
+
+  // GET /api/meta/platform - the public bits of platform settings (register page, help text)
+  .get('/platform', async (c) => {
+    const p = await getPlatformSettings();
+    return c.json({
+      registrationsOpen: p.registrationsOpen,
+      requireTradeLicence: p.requireTradeLicence,
+      verificationSlaHours: p.verificationSlaHours,
+      supportPhone: p.supportPhone,
+      supportEmail: p.supportEmail,
+    });
+  })
 
   // GET /api/meta/categories
   .get('/categories', async (c) =>

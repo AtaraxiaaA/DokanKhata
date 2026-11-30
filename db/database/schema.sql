@@ -10,11 +10,11 @@
 --  Undo   : rollback.sql
 --
 --  Contents
---    Part 1  23 tables in 5 modules (A-E)
---    Part 2  6 views
---    Part 3  7 stored procedures (before the triggers that call them)
---    Part 4  13 triggers
---    Part 5  5 scheduled events
+--    Part 1  28 tables in 5 modules (A-E)
+--    Part 2  7 views
+--    Part 3  8 stored procedures + 1 function (before the triggers that call them)
+--    Part 4  27 triggers
+--    Part 5  6 scheduled events
 --
 --  Naming conventions
 --    tables        snake_case, plural            credit_sales
@@ -99,9 +99,23 @@ CREATE TABLE shops (
   trade_licence_no      VARCHAR(30)  NULL,
   address               VARCHAR(255) NOT NULL,
   phone                 VARCHAR(11)  NOT NULL,
+  email                 VARCHAR(120) NULL,
   default_credit_limit  DECIMAL(12,2) NOT NULL DEFAULT 5000.00,
   default_due_days      SMALLINT UNSIGNED NOT NULL DEFAULT 15,
+  -- payment methods the shop takes (cash is always taken) and its wallet numbers
+  accept_bkash          TINYINT(1)   NOT NULL DEFAULT 1,
+  accept_nagad          TINYINT(1)   NOT NULL DEFAULT 1,
+  accept_rocket         TINYINT(1)   NOT NULL DEFAULT 1,
+  bkash_number          VARCHAR(11)  NULL,
+  nagad_number          VARCHAR(11)  NULL,
+  rocket_number         VARCHAR(12)  NULL,                    -- Rocket wallets are 12 digits
+  -- SMS reminders (read by ev_queue_reminders)
+  reminders_enabled     TINYINT(1)   NOT NULL DEFAULT 1,
+  reminder_days_before  TINYINT UNSIGNED NOT NULL DEFAULT 3,  -- remind this many days before the due date
+  overdue_reminder_days TINYINT UNSIGNED NOT NULL DEFAULT 7,  -- and again once a sale is this late
+  receipt_note          VARCHAR(160) NULL,                    -- printed at the bottom of receipts
   status                ENUM('pending','active','suspended','closed') NOT NULL DEFAULT 'pending',
+  status_note           VARCHAR(255) NULL,                    -- why an admin suspended or closed it
   verified_by           INT UNSIGNED NULL,
   verified_at           DATETIME     NULL,
   created_at            DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -116,7 +130,13 @@ CREATE TABLE shops (
   CONSTRAINT fk_shops_verified_by FOREIGN KEY (verified_by)   REFERENCES users (user_id),
   CONSTRAINT ck_shops_credit_limit CHECK (default_credit_limit >= 0),
   CONSTRAINT ck_shops_due_days     CHECK (default_due_days BETWEEN 1 AND 90),
-  CONSTRAINT ck_shops_verified     CHECK (status = 'pending' OR (verified_by IS NOT NULL AND verified_at IS NOT NULL))
+  -- a shop can only be live once an admin has verified it. a shop suspended or
+  -- closed before it was ever verified simply has no verifier
+  CONSTRAINT ck_shops_verified     CHECK (status <> 'active' OR (verified_by IS NOT NULL AND verified_at IS NOT NULL)),
+  CONSTRAINT ck_shops_reminder_days CHECK (reminder_days_before BETWEEN 1 AND 7 AND overdue_reminder_days BETWEEN 1 AND 60),
+  CONSTRAINT ck_shops_wallets      CHECK ((bkash_number IS NULL OR bkash_number REGEXP '^01[3-9][0-9]{8}$')
+                                      AND (nagad_number IS NULL OR nagad_number REGEXP '^01[3-9][0-9]{8}$')
+                                      AND (rocket_number IS NULL OR rocket_number REGEXP '^01[3-9][0-9]{9}$'))
 ) ENGINE=InnoDB;
 
 -- shop_staff
@@ -154,6 +174,159 @@ CREATE TABLE user_sessions (
   KEY idx_user_sessions_expires (expires_at),
   CONSTRAINT fk_user_sessions_user FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE,
   CONSTRAINT ck_user_sessions_expiry CHECK (expires_at > created_at)
+) ENGINE=InnoDB;
+
+-- admin_profiles
+-- Purpose: what each platform admin is allowed to do (1:1 with an admin
+--          user). super_admin can do everything, reviewer checks shop
+--          verifications and runs shops, support looks after user accounts.
+--          Triggers keep at least one active super admin at all times.
+CREATE TABLE admin_profiles (
+  user_id     INT UNSIGNED NOT NULL,
+  admin_role  ENUM('super_admin','reviewer','support') NOT NULL DEFAULT 'support',
+  job_title   VARCHAR(60)  NULL,                       -- e.g. Verification officer
+  added_by    INT UNSIGNED NULL,                       -- NULL for the first admin
+  added_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id),
+  KEY idx_admin_profiles_added_by (added_by),
+  CONSTRAINT fk_admin_profiles_user     FOREIGN KEY (user_id)  REFERENCES users (user_id),
+  CONSTRAINT fk_admin_profiles_added_by FOREIGN KEY (added_by) REFERENCES users (user_id)
+) ENGINE=InnoDB;
+
+-- login_events
+-- Purpose: every login attempt, good or bad. Admins use it to spot attacks,
+--          and fn_login_locked_until() reads it to lock an account after too
+--          many wrong passwords in a row.
+CREATE TABLE login_events (
+  event_id        BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id         INT UNSIGNED NULL,                   -- NULL when the phone/email is unknown
+  identifier      VARCHAR(120) NOT NULL,               -- what was typed (phone or email)
+  success         TINYINT(1)   NOT NULL,
+  failure_reason  ENUM('bad_password','unknown_user','suspended','locked') NULL,
+  ip_address      VARCHAR(45)  NULL,
+  user_agent      VARCHAR(255) NULL,
+  created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (event_id),
+  KEY idx_login_events_identifier (identifier, created_at),
+  KEY idx_login_events_user (user_id, created_at),
+  KEY idx_login_events_created (created_at),
+  CONSTRAINT fk_login_events_user FOREIGN KEY (user_id) REFERENCES users (user_id),
+  CONSTRAINT ck_login_events_reason CHECK ((success = 1) = (failure_reason IS NULL))
+) ENGINE=InnoDB;
+
+-- platform_settings
+-- Purpose: switches the admins can change without a deploy (key/value).
+--          The CHECKs make sure a number is a number and a flag is 0/1.
+CREATE TABLE platform_settings (
+  setting_key    VARCHAR(50)  NOT NULL,
+  setting_value  VARCHAR(500) NOT NULL,
+  value_type     ENUM('bool','int','text') NOT NULL,
+  label          VARCHAR(100) NOT NULL,
+  description    VARCHAR(255) NULL,
+  updated_by     INT UNSIGNED NULL,
+  updated_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (setting_key),
+  CONSTRAINT fk_platform_settings_updated_by FOREIGN KEY (updated_by) REFERENCES users (user_id),
+  CONSTRAINT ck_platform_settings_bool CHECK (value_type <> 'bool' OR setting_value IN ('0','1')),
+  CONSTRAINT ck_platform_settings_int  CHECK (value_type <> 'int' OR setting_value REGEXP '^[0-9]{1,9}$')
+) ENGINE=InnoDB;
+
+INSERT INTO platform_settings (setting_key, setting_value, value_type, label, description) VALUES
+  ('registrations_open',     '1',     'bool', 'New shops can register',          'Turn off to stop new shop sign-ups for a while.'),
+  ('require_trade_licence',  '1',     'bool', 'Trade licence is required',       'Shops must give a trade licence number, authority and expiry date to get verified.'),
+  ('verification_sla_hours', '48',    'int',  'Review verifications within (hours)', 'Shown to shop owners, and requests waiting longer are flagged for admins.'),
+  ('max_failed_logins',      '5',     'int',  'Wrong passwords before lock',     'An account is locked after this many wrong passwords in a row.'),
+  ('lockout_minutes',        '15',    'int',  'Lock lasts (minutes)',            'How long a locked account has to wait before trying again.'),
+  ('session_days',           '30',    'int',  'Stay logged in for (days)',       'New logins expire after this many days.'),
+  ('new_shop_credit_limit',  '5000',  'int',  'New shop: default credit limit (Tk)', 'Starting default credit limit for newly registered shops.'),
+  ('new_shop_due_days',      '15',    'int',  'New shop: default days to pay',   'Starting default due days for newly registered shops (1 to 90).'),
+  ('support_phone',          '01700000000', 'text', 'Support phone',             'Shown to shop owners and on suspended accounts.'),
+  ('support_email',          'support@dokankhata.com.bd', 'text', 'Support email', 'Shown to shop owners and on suspended accounts.');
+
+-- shop_verifications
+-- Purpose: a shop owner's application to get verified, with the business
+--          and identity details an admin needs to check. Every submission
+--          is kept (append-only), so a declined shop that fixes things and
+--          sends it again shows the whole story. Only one request per shop
+--          can be waiting for review at a time (generated open_shop_id plus
+--          a unique key, the same trick as disputes.open_sale_id).
+--          sp_review_shop_verification approves or declines it.
+CREATE TABLE shop_verifications (
+  verification_id    INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  shop_id            INT UNSIGNED NOT NULL,
+  submitted_by       INT UNSIGNED NOT NULL,
+  -- business
+  legal_name         VARCHAR(120) NOT NULL,             -- name on the trade licence
+  business_type      ENUM('sole_proprietorship','partnership','private_limited') NOT NULL,
+  trade_licence_no   VARCHAR(30)  NULL,
+  licence_authority  VARCHAR(80)  NULL,                 -- e.g. Dhaka North City Corporation
+  licence_expiry     DATE         NULL,
+  tin_no             VARCHAR(12)  NULL,                 -- e-TIN, 12 digits
+  established_year   SMALLINT UNSIGNED NULL,
+  -- owner identity
+  owner_name_on_nid  VARCHAR(100) NOT NULL,
+  owner_nid          VARCHAR(17)  NOT NULL,
+  owner_dob          DATE         NOT NULL,
+  owner_address      VARCHAR(255) NOT NULL,
+  -- shop location
+  shop_address       VARCHAR(255) NOT NULL,
+  area_id            INT UNSIGNED NOT NULL,
+  landmark           VARCHAR(120) NULL,
+  note_to_admin      VARCHAR(500) NULL,
+  -- review
+  status             ENUM('submitted','approved','rejected','withdrawn') NOT NULL DEFAULT 'submitted',
+  submitted_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  reviewed_by        INT UNSIGNED NULL,
+  reviewed_at        DATETIME     NULL,
+  review_note        VARCHAR(1000) NULL,
+  flagged_sections   VARCHAR(60)  NULL,                 -- comma list: business,owner,location
+  open_shop_id       INT UNSIGNED AS (IF(status = 'submitted', shop_id, NULL)) PERSISTENT,
+  PRIMARY KEY (verification_id),
+  UNIQUE KEY uk_shop_verifications_open (open_shop_id),
+  KEY idx_shop_verifications_shop (shop_id, submitted_at),
+  KEY idx_shop_verifications_status (status, submitted_at),
+  KEY idx_shop_verifications_nid (owner_nid),
+  KEY idx_shop_verifications_licence (trade_licence_no),
+  KEY idx_shop_verifications_submitted_by (submitted_by),
+  KEY idx_shop_verifications_reviewed_by (reviewed_by),
+  KEY idx_shop_verifications_area (area_id),
+  CONSTRAINT fk_shop_verifications_shop        FOREIGN KEY (shop_id)      REFERENCES shops (shop_id),
+  CONSTRAINT fk_shop_verifications_submitted   FOREIGN KEY (submitted_by) REFERENCES users (user_id),
+  CONSTRAINT fk_shop_verifications_reviewed    FOREIGN KEY (reviewed_by)  REFERENCES users (user_id),
+  CONSTRAINT fk_shop_verifications_area        FOREIGN KEY (area_id)      REFERENCES areas (area_id),
+  CONSTRAINT ck_shop_verifications_nid     CHECK (owner_nid REGEXP '^([0-9]{10}|[0-9]{13}|[0-9]{17})$'),
+  CONSTRAINT ck_shop_verifications_tin     CHECK (tin_no IS NULL OR tin_no REGEXP '^[0-9]{12}$'),
+  CONSTRAINT ck_shop_verifications_year    CHECK (established_year IS NULL OR established_year BETWEEN 1950 AND 2100),
+  CONSTRAINT ck_shop_verifications_licence CHECK (trade_licence_no IS NULL
+                                                  OR (licence_authority IS NOT NULL AND licence_expiry IS NOT NULL)),
+  CONSTRAINT ck_shop_verifications_expiry  CHECK (licence_expiry IS NULL OR licence_expiry > CAST(submitted_at AS DATE)),
+  CONSTRAINT ck_shop_verifications_review  CHECK ((status IN ('approved','rejected'))
+                                                  = (reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL)),
+  CONSTRAINT ck_shop_verifications_reason  CHECK (status <> 'rejected' OR review_note IS NOT NULL),
+  CONSTRAINT ck_shop_verifications_flags   CHECK (flagged_sections IS NULL OR flagged_sections
+                                                  REGEXP '^(business|owner|location)(,(business|owner|location))*$')
+) ENGINE=InnoDB;
+
+-- announcements
+-- Purpose: notices the DokanKhata team shows at the top of the app, e.g.
+--          "SMS reminders are delayed today". Each one targets an audience
+--          and can have an end time.
+CREATE TABLE announcements (
+  announcement_id  INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  title            VARCHAR(120)  NOT NULL,
+  body             VARCHAR(1000) NOT NULL,
+  audience         ENUM('everyone','shops','customers','admins') NOT NULL DEFAULT 'everyone',
+  tone             ENUM('info','warning','success') NOT NULL DEFAULT 'info',
+  starts_at        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  ends_at          DATETIME      NULL,                  -- NULL = until someone turns it off
+  is_active        TINYINT(1)    NOT NULL DEFAULT 1,
+  created_by       INT UNSIGNED  NOT NULL,
+  created_at       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (announcement_id),
+  KEY idx_announcements_live (is_active, starts_at),
+  KEY idx_announcements_created_by (created_by),
+  CONSTRAINT fk_announcements_created_by FOREIGN KEY (created_by) REFERENCES users (user_id),
+  CONSTRAINT ck_announcements_window CHECK (ends_at IS NULL OR ends_at > starts_at)
 ) ENGINE=InnoDB;
 
 
@@ -648,6 +821,32 @@ FROM shops s
 LEFT JOIN v_sale_balance sb ON sb.shop_id = s.shop_id
 GROUP BY s.shop_id, s.name;
 
+-- v_verification_queue: every verification request with what an admin
+-- needs to triage it: the shop and owner, how long it has waited, and red
+-- flags (the same trade licence or NID on another shop, or earlier declined
+-- requests from this shop).
+CREATE VIEW v_verification_queue AS
+SELECT v.verification_id, v.shop_id, s.name AS shop_name, s.shop_type, s.status AS shop_status,
+       v.legal_name, v.business_type, v.trade_licence_no, v.owner_nid,
+       u.user_id AS owner_user_id, u.full_name AS owner_name, u.phone AS owner_phone,
+       a.name AS area_name, a.thana, a.district,
+       v.status, v.submitted_at, v.reviewed_at, v.review_note, v.flagged_sections,
+       r.full_name AS reviewed_by_name,
+       TIMESTAMPDIFF(HOUR, v.submitted_at, COALESCE(v.reviewed_at, NOW())) AS hours_waiting,
+       (SELECT COUNT(*) FROM shop_verifications p
+         WHERE p.shop_id = v.shop_id AND p.status = 'rejected'
+           AND p.verification_id < v.verification_id)                      AS earlier_rejections,
+       (SELECT COUNT(*) FROM shops o
+         WHERE o.trade_licence_no = v.trade_licence_no AND o.shop_id <> v.shop_id) AS licence_on_other_shops,
+       (SELECT COUNT(DISTINCT o.shop_id) FROM shop_verifications o
+         WHERE o.owner_nid = v.owner_nid AND o.shop_id <> v.shop_id
+           AND o.owner_name_on_nid <> v.owner_name_on_nid)                 AS nid_name_mismatches
+FROM shop_verifications v
+JOIN shops s  ON s.shop_id = v.shop_id
+JOIN users u  ON u.user_id = s.owner_user_id
+JOIN areas a  ON a.area_id = v.area_id
+LEFT JOIN users r ON r.user_id = v.reviewed_by;
+
 
 -- =====================================================================
 -- PART 3. STORED PROCEDURES
@@ -1065,6 +1264,126 @@ BEGIN
     generated_at     = VALUES(generated_at);
 END$$
 
+-- P8. sp_review_shop_verification
+--     An admin approves or declines a verification request in ONE
+--     transaction. Approving makes the shop live (status 'active', who
+--     verified it and when) and copies the trade licence number onto the
+--     shop, where uk_shops_trade_licence stops two shops sharing one.
+--     Declining needs a reason, and the shop stays 'pending' so the owner
+--     can fix it and send it again. The request row is locked first, so
+--     two admins clicking at once can't both review it.
+--     p_decision: 'approve' or 'reject'. p_flags: NULL or 'business,owner'.
+CREATE PROCEDURE sp_review_shop_verification(
+  IN  p_verification_id INT UNSIGNED,
+  IN  p_admin_id        INT UNSIGNED,
+  IN  p_decision        VARCHAR(10),
+  IN  p_note            VARCHAR(1000),
+  IN  p_flags           VARCHAR(60),
+  OUT p_shop_status     VARCHAR(20))
+BEGIN
+  DECLARE v_status    VARCHAR(20) DEFAULT NULL;
+  DECLARE v_shop      INT UNSIGNED;
+  DECLARE v_licence   VARCHAR(30);
+  DECLARE v_shop_stat VARCHAR(20);
+  DECLARE v_role      VARCHAR(20) DEFAULT NULL;
+
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    ROLLBACK;
+    RESIGNAL;
+  END;
+
+  IF p_decision NOT IN ('approve', 'reject') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Decision must be approve or reject';
+  END IF;
+  IF p_decision = 'reject' AND CHAR_LENGTH(TRIM(COALESCE(p_note, ''))) < 10 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Tell the shop what to fix (at least 10 characters)';
+  END IF;
+
+  SELECT ap.admin_role INTO v_role
+    FROM admin_profiles ap JOIN users u ON u.user_id = ap.user_id
+   WHERE ap.user_id = p_admin_id AND u.status = 'active';
+  IF v_role IS NULL OR v_role NOT IN ('super_admin', 'reviewer') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Only a super admin or a reviewer can review shops';
+  END IF;
+
+  START TRANSACTION;
+
+  SELECT v.status, v.shop_id, v.trade_licence_no
+    INTO v_status, v_shop, v_licence
+    FROM shop_verifications v
+   WHERE v.verification_id = p_verification_id
+   FOR UPDATE;
+
+  IF v_status IS NULL THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Verification request not found';
+  END IF;
+  IF v_status <> 'submitted' THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'This request was already reviewed or withdrawn';
+  END IF;
+
+  SELECT status INTO v_shop_stat FROM shops WHERE shop_id = v_shop FOR UPDATE;
+  IF v_shop_stat <> 'pending' THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Only a shop waiting for verification can be reviewed';
+  END IF;
+
+  UPDATE shop_verifications
+     SET status           = IF(p_decision = 'approve', 'approved', 'rejected'),
+         reviewed_by      = p_admin_id,
+         reviewed_at      = NOW(),
+         review_note      = NULLIF(TRIM(p_note), ''),
+         flagged_sections = IF(p_decision = 'approve', NULL, NULLIF(p_flags, ''))
+   WHERE verification_id = p_verification_id;
+
+  IF p_decision = 'approve' THEN
+    UPDATE shops
+       SET status = 'active', status_note = NULL,
+           verified_by = p_admin_id, verified_at = NOW(),
+           trade_licence_no = COALESCE(v_licence, trade_licence_no)
+     WHERE shop_id = v_shop;
+  END IF;
+
+  COMMIT;
+  SELECT status INTO p_shop_status FROM shops WHERE shop_id = v_shop;
+END$$
+
+-- F1. fn_login_locked_until
+--     When an account may try to log in again, or NULL if it isn't locked.
+--     Locked = the last max_failed_logins attempts (platform_settings) were
+--     all wrong passwords and the newest one is less than lockout_minutes
+--     old. One good login in between resets the count.
+CREATE FUNCTION fn_login_locked_until(p_identifier VARCHAR(120))
+RETURNS DATETIME
+READS SQL DATA
+BEGIN
+  DECLARE v_max      INT;
+  DECLARE v_minutes  INT;
+  DECLARE v_failed   INT;
+  DECLARE v_last     DATETIME;
+
+  SET v_max     = COALESCE((SELECT CAST(setting_value AS UNSIGNED) FROM platform_settings
+                             WHERE setting_key = 'max_failed_logins'), 5);
+  SET v_minutes = COALESCE((SELECT CAST(setting_value AS UNSIGNED) FROM platform_settings
+                             WHERE setting_key = 'lockout_minutes'), 15);
+  IF v_max = 0 THEN
+    RETURN NULL;   -- 0 turns locking off
+  END IF;
+
+  -- wrong passwords since the last good login (or ever), inside the window
+  SELECT COUNT(*), MAX(e.created_at) INTO v_failed, v_last
+    FROM login_events e
+   WHERE e.identifier = p_identifier
+     AND e.success = 0 AND e.failure_reason = 'bad_password'
+     AND e.created_at > NOW() - INTERVAL v_minutes MINUTE
+     AND e.event_id > COALESCE((SELECT MAX(g.event_id) FROM login_events g
+                                 WHERE g.identifier = p_identifier AND g.success = 1), 0);
+
+  IF v_failed >= v_max THEN
+    RETURN v_last + INTERVAL v_minutes MINUTE;
+  END IF;
+  RETURN NULL;
+END$$
+
 DELIMITER ;
 
 
@@ -1308,6 +1627,260 @@ BEGIN
   END IF;
 END$$
 
+-- T14. A shop can only be paid by bKash/Nagad/Rocket if it takes that
+--      method (Settings > Payments). Cash is always taken.
+CREATE TRIGGER trg_payments_bi
+BEFORE INSERT ON payments
+FOR EACH ROW
+BEGIN
+  DECLARE v_ok TINYINT DEFAULT 1;
+  IF @disable_triggers IS NULL AND NEW.method <> 'cash' THEN
+    SELECT CASE NEW.method WHEN 'bkash'  THEN s.accept_bkash
+                           WHEN 'nagad'  THEN s.accept_nagad
+                           WHEN 'rocket' THEN s.accept_rocket END
+      INTO v_ok
+      FROM shop_customers sc JOIN shops s ON s.shop_id = sc.shop_id
+     WHERE sc.shop_customer_id = NEW.shop_customer_id;
+    IF v_ok = 0 THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'This shop does not take this payment method';
+    END IF;
+  END IF;
+END$$
+
+-- T15. Shop status rules:
+--      - a closed shop stays closed
+--      - a pending shop only goes live through an approved verification
+--        (sp_review_shop_verification), never by a plain UPDATE
+--      - suspending or closing needs a reason, so the owner sees why
+--      - a shop can't close while customers still owe it money
+CREATE TRIGGER trg_shops_bu
+BEFORE UPDATE ON shops
+FOR EACH ROW
+BEGIN
+  DECLARE v_owed DECIMAL(12,2);
+  IF @disable_triggers IS NULL AND NOT (NEW.status <=> OLD.status) THEN
+    IF OLD.status = 'closed' THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A closed shop cannot be opened again';
+    END IF;
+    IF NEW.status = 'active' AND OLD.status = 'pending'
+       AND NOT EXISTS (SELECT 1 FROM shop_verifications v
+                        WHERE v.shop_id = NEW.shop_id AND v.status = 'approved') THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A shop goes live only after its verification request is approved';
+    END IF;
+    IF NEW.status = 'active' AND NEW.verified_at IS NULL THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'This shop was never verified, so it goes back to pending';
+    END IF;
+    IF NEW.status IN ('suspended', 'closed') AND CHAR_LENGTH(TRIM(COALESCE(NEW.status_note, ''))) < 5 THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Give a reason (at least 5 characters)';
+    END IF;
+    IF NEW.status = 'closed' THEN
+      SELECT COALESCE(SUM(sb.balance), 0) INTO v_owed
+        FROM v_sale_balance sb WHERE sb.shop_id = NEW.shop_id AND sb.balance > 0;
+      IF v_owed > 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Customers still owe this shop money. Collect or write it off before closing.';
+      END IF;
+    END IF;
+  END IF;
+END$$
+
+-- T16. Log changes to a shop's status, identity and credit/payment settings.
+CREATE TRIGGER trg_shops_au
+AFTER UPDATE ON shops
+FOR EACH ROW
+BEGIN
+  IF NOT (NEW.status <=> OLD.status) OR NOT (NEW.name <=> OLD.name)
+     OR NOT (NEW.trade_licence_no <=> OLD.trade_licence_no)
+     OR NOT (NEW.default_credit_limit <=> OLD.default_credit_limit)
+     OR NOT (NEW.default_due_days <=> OLD.default_due_days)
+     OR NEW.accept_bkash <> OLD.accept_bkash OR NEW.accept_nagad <> OLD.accept_nagad
+     OR NEW.accept_rocket <> OLD.accept_rocket OR NEW.reminders_enabled <> OLD.reminders_enabled THEN
+    INSERT INTO audit_log (table_name, record_id, action, old_value, new_value, changed_by)
+    VALUES ('shops', NEW.shop_id, 'UPDATE',
+            JSON_OBJECT('status', OLD.status, 'status_note', OLD.status_note, 'name', OLD.name,
+                        'trade_licence_no', OLD.trade_licence_no,
+                        'default_credit_limit', OLD.default_credit_limit, 'default_due_days', OLD.default_due_days,
+                        'accept_bkash', OLD.accept_bkash, 'accept_nagad', OLD.accept_nagad,
+                        'accept_rocket', OLD.accept_rocket, 'reminders_enabled', OLD.reminders_enabled),
+            JSON_OBJECT('status', NEW.status, 'status_note', NEW.status_note, 'name', NEW.name,
+                        'trade_licence_no', NEW.trade_licence_no,
+                        'default_credit_limit', NEW.default_credit_limit, 'default_due_days', NEW.default_due_days,
+                        'accept_bkash', NEW.accept_bkash, 'accept_nagad', NEW.accept_nagad,
+                        'accept_rocket', NEW.accept_rocket, 'reminders_enabled', NEW.reminders_enabled),
+            COALESCE(@app_user, CURRENT_USER()));
+  END IF;
+END$$
+
+-- T17. The platform always keeps at least one active super admin, so
+--      nobody can lock the whole team out.
+CREATE TRIGGER trg_users_bu
+BEFORE UPDATE ON users
+FOR EACH ROW
+BEGIN
+  IF @disable_triggers IS NULL AND OLD.status = 'active' AND NEW.status <> 'active'
+     AND EXISTS (SELECT 1 FROM admin_profiles ap
+                  WHERE ap.user_id = OLD.user_id AND ap.admin_role = 'super_admin')
+     AND NOT EXISTS (SELECT 1 FROM admin_profiles ap JOIN users u ON u.user_id = ap.user_id
+                      WHERE ap.admin_role = 'super_admin' AND u.status = 'active'
+                        AND ap.user_id <> OLD.user_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'DokanKhata needs at least one active super admin';
+  END IF;
+END$$
+
+-- T18. Log account changes: suspensions, name/email edits and password
+--      changes (only the fact that it changed, never the hash).
+CREATE TRIGGER trg_users_au
+AFTER UPDATE ON users
+FOR EACH ROW
+BEGIN
+  IF NOT (NEW.status <=> OLD.status) OR NOT (NEW.full_name <=> OLD.full_name)
+     OR NOT (NEW.email <=> OLD.email) OR NOT (NEW.password_hash <=> OLD.password_hash) THEN
+    INSERT INTO audit_log (table_name, record_id, action, old_value, new_value, changed_by)
+    VALUES ('users', NEW.user_id, 'UPDATE',
+            JSON_OBJECT('status', OLD.status, 'full_name', OLD.full_name, 'email', OLD.email),
+            JSON_OBJECT('status', NEW.status, 'full_name', NEW.full_name, 'email', NEW.email,
+                        'password_changed', NOT (NEW.password_hash <=> OLD.password_hash)),
+            COALESCE(@app_user, CURRENT_USER()));
+  END IF;
+END$$
+
+-- T19. Only admin logins can get an admin profile.
+CREATE TRIGGER trg_admin_profiles_bi
+BEFORE INSERT ON admin_profiles
+FOR EACH ROW
+BEGIN
+  IF @disable_triggers IS NULL
+     AND (SELECT role FROM users WHERE user_id = NEW.user_id) <> 'admin' THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Only admin accounts can have an admin role';
+  END IF;
+END$$
+
+-- T20. Same rule as T17 when a super admin's role is lowered.
+CREATE TRIGGER trg_admin_profiles_bu
+BEFORE UPDATE ON admin_profiles
+FOR EACH ROW
+BEGIN
+  IF @disable_triggers IS NULL AND OLD.admin_role = 'super_admin' AND NEW.admin_role <> 'super_admin'
+     AND NOT EXISTS (SELECT 1 FROM admin_profiles ap JOIN users u ON u.user_id = ap.user_id
+                      WHERE ap.admin_role = 'super_admin' AND u.status = 'active'
+                        AND ap.user_id <> OLD.user_id) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'DokanKhata needs at least one active super admin';
+  END IF;
+  IF NEW.user_id <> OLD.user_id THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'An admin profile cannot move to another user';
+  END IF;
+END$$
+
+-- T21. Admin profiles are never deleted (suspend the login instead), so
+--      the history of who verified what keeps its names.
+CREATE TRIGGER trg_admin_profiles_bd
+BEFORE DELETE ON admin_profiles
+FOR EACH ROW
+BEGIN
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Admins are not deleted. Suspend the account instead.';
+END$$
+
+-- T22. Log new admins (not the ones seed.sql bulk loads).
+CREATE TRIGGER trg_admin_profiles_ai
+AFTER INSERT ON admin_profiles
+FOR EACH ROW
+BEGIN
+  IF @disable_triggers IS NULL THEN
+    INSERT INTO audit_log (table_name, record_id, action, old_value, new_value, changed_by)
+    VALUES ('admin_profiles', NEW.user_id, 'INSERT', NULL,
+            JSON_OBJECT('admin_role', NEW.admin_role, 'job_title', NEW.job_title, 'added_by', NEW.added_by),
+            COALESCE(@app_user, CURRENT_USER()));
+  END IF;
+END$$
+
+-- T23. Log admin role changes.
+CREATE TRIGGER trg_admin_profiles_au
+AFTER UPDATE ON admin_profiles
+FOR EACH ROW
+BEGIN
+  IF NOT (NEW.admin_role <=> OLD.admin_role) OR NOT (NEW.job_title <=> OLD.job_title) THEN
+    INSERT INTO audit_log (table_name, record_id, action, old_value, new_value, changed_by)
+    VALUES ('admin_profiles', NEW.user_id, 'UPDATE',
+            JSON_OBJECT('admin_role', OLD.admin_role, 'job_title', OLD.job_title),
+            JSON_OBJECT('admin_role', NEW.admin_role, 'job_title', NEW.job_title),
+            COALESCE(@app_user, CURRENT_USER()));
+  END IF;
+END$$
+
+-- T24. A verification request must come from the shop's owner while the
+--      shop is still pending, and must carry a trade licence when the
+--      platform asks for one (platform_settings.require_trade_licence).
+CREATE TRIGGER trg_shop_verifications_bi
+BEFORE INSERT ON shop_verifications
+FOR EACH ROW
+BEGIN
+  DECLARE v_status VARCHAR(20);
+  DECLARE v_owner  INT UNSIGNED;
+  IF @disable_triggers IS NULL THEN
+    SELECT status, owner_user_id INTO v_status, v_owner FROM shops WHERE shop_id = NEW.shop_id;
+    IF v_owner <> NEW.submitted_by THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Only the shop owner can apply for verification';
+    END IF;
+    IF v_status <> 'pending' THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Only a shop waiting for verification can apply';
+    END IF;
+    IF NEW.status <> 'submitted' THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A new request must start as submitted';
+    END IF;
+    IF NEW.trade_licence_no IS NULL
+       AND (SELECT setting_value FROM platform_settings WHERE setting_key = 'require_trade_licence') = '1' THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A trade licence is required to get verified';
+    END IF;
+  END IF;
+END$$
+
+-- T25. A reviewed or withdrawn request is final, and the owner's answers
+--      can't be edited after sending (send a new request instead).
+CREATE TRIGGER trg_shop_verifications_bu
+BEFORE UPDATE ON shop_verifications
+FOR EACH ROW
+BEGIN
+  IF @disable_triggers IS NULL THEN
+    IF OLD.status <> 'submitted' THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'This request was already reviewed or withdrawn';
+    END IF;
+    IF NOT (NEW.legal_name <=> OLD.legal_name) OR NOT (NEW.trade_licence_no <=> OLD.trade_licence_no)
+       OR NOT (NEW.owner_nid <=> OLD.owner_nid) OR NOT (NEW.owner_dob <=> OLD.owner_dob)
+       OR NOT (NEW.shop_address <=> OLD.shop_address) OR NEW.shop_id <> OLD.shop_id
+       OR NEW.submitted_at <> OLD.submitted_at THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A sent request cannot be edited. Withdraw it and send a new one.';
+    END IF;
+  END IF;
+END$$
+
+-- T26. Log every decision on a verification request.
+CREATE TRIGGER trg_shop_verifications_au
+AFTER UPDATE ON shop_verifications
+FOR EACH ROW
+BEGIN
+  IF NOT (NEW.status <=> OLD.status) THEN
+    INSERT INTO audit_log (table_name, record_id, action, old_value, new_value, changed_by)
+    VALUES ('shop_verifications', NEW.verification_id, 'UPDATE',
+            JSON_OBJECT('status', OLD.status, 'shop_id', OLD.shop_id),
+            JSON_OBJECT('status', NEW.status, 'shop_id', NEW.shop_id, 'review_note', NEW.review_note,
+                        'flagged_sections', NEW.flagged_sections),
+            COALESCE(@app_user, CURRENT_USER()));
+  END IF;
+END$$
+
+-- T27. Log platform setting changes.
+CREATE TRIGGER trg_platform_settings_au
+AFTER UPDATE ON platform_settings
+FOR EACH ROW
+BEGIN
+  IF NOT (NEW.setting_value <=> OLD.setting_value) THEN
+    INSERT INTO audit_log (table_name, record_id, action, old_value, new_value, changed_by)
+    VALUES ('platform_settings', 0, 'UPDATE',
+            JSON_OBJECT('setting_key', OLD.setting_key, 'value', OLD.setting_value),
+            JSON_OBJECT('setting_key', NEW.setting_key, 'value', NEW.setting_value),
+            COALESCE(@app_user, CURRENT_USER()));
+  END IF;
+END$$
+
 DELIMITER ;
 
 
@@ -1354,9 +1927,11 @@ BEGIN
      AND promised_date < CURDATE();
 END$$
 
--- E3. Every night: queue reminders 1-3 days before the due date, on the due
---     date, and once a sale is 7+ days late. The unique key on
---     (sale_id, reminder_type) means each reminder is queued only once.
+-- E3. Every night: queue reminders before the due date, on the due date,
+--     and once a sale is late. Each shop picks the timing in its settings
+--     (reminder_days_before, default 3; overdue_reminder_days, default 7)
+--     and can turn reminders off. The unique key on (sale_id, reminder_type)
+--     means each reminder is queued only once.
 CREATE EVENT ev_queue_reminders
 ON SCHEDULE EVERY 1 DAY
 STARTS CURRENT_DATE + INTERVAL 1 DAY + INTERVAL 15 MINUTE
@@ -1368,15 +1943,15 @@ BEGIN
                      DATE_FORMAT(sb.due_date, '%d %b'), '.'), 255),
          CURDATE()
   FROM v_sale_balance sb JOIN shops s ON s.shop_id = sb.shop_id
-  WHERE sb.balance > 0 AND sb.status <> 'disputed'
-    AND sb.due_date BETWEEN CURDATE() + INTERVAL 1 DAY AND CURDATE() + INTERVAL 3 DAY;
+  WHERE sb.balance > 0 AND sb.status <> 'disputed' AND s.reminders_enabled = 1
+    AND sb.due_date BETWEEN CURDATE() + INTERVAL 1 DAY AND CURDATE() + INTERVAL s.reminder_days_before DAY;
 
   INSERT IGNORE INTO reminders (shop_customer_id, sale_id, reminder_type, channel, message, scheduled_for)
   SELECT sb.shop_customer_id, sb.sale_id, 'on_due', 'sms',
          LEFT(CONCAT(s.name, ': Tk ', FORMAT(sb.balance, 0), ' baki is due today.'), 255),
          CURDATE()
   FROM v_sale_balance sb JOIN shops s ON s.shop_id = sb.shop_id
-  WHERE sb.balance > 0 AND sb.status <> 'disputed'
+  WHERE sb.balance > 0 AND sb.status <> 'disputed' AND s.reminders_enabled = 1
     AND sb.due_date BETWEEN CURDATE() - INTERVAL 6 DAY AND CURDATE();
 
   INSERT IGNORE INTO reminders (shop_customer_id, sale_id, reminder_type, channel, message, scheduled_for)
@@ -1385,8 +1960,8 @@ BEGIN
                      ' days late. Please pay soon.'), 255),
          CURDATE()
   FROM v_sale_balance sb JOIN shops s ON s.shop_id = sb.shop_id
-  WHERE sb.balance > 0 AND sb.status <> 'disputed'
-    AND sb.days_overdue >= 7;
+  WHERE sb.balance > 0 AND sb.status <> 'disputed' AND s.reminders_enabled = 1
+    AND sb.days_overdue >= s.overdue_reminder_days;
 END$$
 
 DELIMITER ;
@@ -1404,5 +1979,21 @@ ON SCHEDULE EVERY 1 MONTH
 STARTS DATE_FORMAT(CURRENT_DATE + INTERVAL 1 MONTH, '%Y-%m-01') + INTERVAL 1 HOUR
 DO
   CALL sp_generate_statements(DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-01'));
+
+DELIMITER $$
+
+-- E6. Every night: clear out expired login sessions, login attempts older
+--     than 180 days, and announcements whose end time has passed.
+CREATE EVENT ev_cleanup_sessions
+ON SCHEDULE EVERY 1 DAY
+STARTS CURRENT_DATE + INTERVAL 1 DAY + INTERVAL 45 MINUTE
+DO
+BEGIN
+  DELETE FROM user_sessions WHERE expires_at < NOW();
+  DELETE FROM login_events WHERE created_at < NOW() - INTERVAL 180 DAY;
+  UPDATE announcements SET is_active = 0 WHERE is_active = 1 AND ends_at < NOW();
+END$$
+
+DELIMITER ;
 
 -- End of schema.sql. Next: import seed.sql.

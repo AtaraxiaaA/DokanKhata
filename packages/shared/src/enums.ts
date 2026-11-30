@@ -100,3 +100,94 @@ export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
   nagad: 'Nagad',
   rocket: 'Rocket',
 };
+
+// ---- platform: verification, admin team, logins, notices
+
+export const ADMIN_ROLES = ['super_admin', 'reviewer', 'support'] as const;
+export type AdminRole = (typeof ADMIN_ROLES)[number];
+
+export const ADMIN_ROLE_LABEL: Record<AdminRole, string> = {
+  super_admin: 'Super admin',
+  reviewer: 'Reviewer',
+  support: 'Support',
+};
+
+// what each admin role can change. every admin can look at everything.
+// the API checks these (requireAdmin) and the DB checks the review one again
+export const ADMIN_PERMISSIONS = [
+  'review_verifications',
+  'manage_shops',
+  'manage_users',
+  'manage_admins',
+  'manage_settings',
+  'manage_announcements',
+] as const;
+export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];
+
+export const ADMIN_PERMISSION_LABEL: Record<AdminPermission, string> = {
+  review_verifications: 'Approve or decline shop verifications',
+  manage_shops: 'Suspend, reactivate or close shops',
+  manage_users: 'Suspend users, reset passwords, end sessions',
+  manage_admins: 'Add admins and change their roles',
+  manage_settings: 'Change platform settings',
+  manage_announcements: 'Post announcements',
+};
+
+export const ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {
+  super_admin: ADMIN_PERMISSIONS,
+  reviewer: ['review_verifications', 'manage_shops'],
+  support: ['manage_users', 'manage_announcements'],
+};
+
+export const can = (role: AdminRole | null | undefined, p: AdminPermission) =>
+  !!role && ROLE_PERMISSIONS[role].includes(p);
+
+export const VERIFICATION_STATUSES = ['submitted', 'approved', 'rejected', 'withdrawn'] as const;
+export type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
+
+export const VERIFICATION_STATUS_LABEL: Record<VerificationStatus, string> = {
+  submitted: 'Waiting for review',
+  approved: 'Approved',
+  rejected: 'Declined',
+  withdrawn: 'Withdrawn',
+};
+
+export const BUSINESS_TYPES = ['sole_proprietorship', 'partnership', 'private_limited'] as const;
+export type BusinessType = (typeof BUSINESS_TYPES)[number];
+
+export const BUSINESS_TYPE_LABEL: Record<BusinessType, string> = {
+  sole_proprietorship: 'Sole proprietorship',
+  partnership: 'Partnership',
+  private_limited: 'Private limited company',
+};
+
+// parts of the verification form an admin can flag when declining
+export const VERIFICATION_SECTIONS = ['business', 'owner', 'location'] as const;
+export type VerificationSection = (typeof VERIFICATION_SECTIONS)[number];
+
+export const VERIFICATION_SECTION_LABEL: Record<VerificationSection, string> = {
+  business: 'Business & licence',
+  owner: 'Owner identity',
+  location: 'Shop location',
+};
+
+export const LOGIN_FAILURE_REASONS = [
+  'bad_password',
+  'unknown_user',
+  'suspended',
+  'locked',
+] as const;
+export type LoginFailureReason = (typeof LOGIN_FAILURE_REASONS)[number];
+
+export const LOGIN_FAILURE_LABEL: Record<LoginFailureReason, string> = {
+  bad_password: 'Wrong password',
+  unknown_user: 'Unknown phone/email',
+  suspended: 'Account suspended',
+  locked: 'Locked (too many tries)',
+};
+
+export const ANNOUNCEMENT_AUDIENCES = ['everyone', 'shops', 'customers', 'admins'] as const;
+export type AnnouncementAudience = (typeof ANNOUNCEMENT_AUDIENCES)[number];
+
+export const ANNOUNCEMENT_TONES = ['info', 'warning', 'success'] as const;
+export type AnnouncementTone = (typeof ANNOUNCEMENT_TONES)[number];

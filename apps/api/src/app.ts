@@ -5,6 +5,7 @@ import { logger } from 'hono/logger';
 import { requireAuth, requireRole, requireShopAccess } from './auth/guards';
 import { onError } from './errors';
 import type { AppEnv } from './lib/env-types';
+import { accountRoutes } from './routes/account';
 import { adjustmentRoutes } from './routes/adjustments';
 import { adminRoutes } from './routes/admin';
 import { authRoutes } from './routes/auth';
@@ -22,6 +23,7 @@ import { saleRoutes } from './routes/sales';
 import { settingsRoutes } from './routes/settings';
 import { staffRoutes } from './routes/staff';
 import { statementRoutes } from './routes/statements';
+import { verificationRoutes } from './routes/verification';
 
 export const app = new Hono<AppEnv>()
   .basePath('/api')
@@ -30,11 +32,16 @@ export const app = new Hono<AppEnv>()
   .use('/shops/:shopId/*', requireAuth, requireShopAccess())
   .use('/portal/*', requireAuth, requireRole('customer'))
   .use('/admin/*', requireAuth, requireRole('admin'))
+  .use('/account', requireAuth)
+  .use('/account/*', requireAuth)
   // public
   .route('/auth', authRoutes)
   .route('/meta', metaRoutes)
+  // any logged-in user: own profile, password, sessions, announcements
+  .route('/account', accountRoutes)
   // shop side (owner + staff)
   .route('/shops/:shopId/settings', settingsRoutes)
+  .route('/shops/:shopId/verification', verificationRoutes)
   .route('/shops/:shopId/staff', staffRoutes)
   .route('/shops/:shopId/customers', customerRoutes)
   .route('/shops/:shopId/products', productRoutes)

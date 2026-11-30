@@ -26,12 +26,20 @@ INSERT INTO users (user_id, full_name, phone, password_hash, role) VALUES
   (2, 'Salma Akter',   '01711000002', '$2y$10$placeholderplaceholderplaceholde', 'staff'),
   (3, 'Babul Mia',     '01711000003', '$2y$10$placeholderplaceholderplaceholde', 'staff'),
   (4, 'Platform Admin','01811000004', '$2y$10$placeholderplaceholderplaceholde', 'admin'),
-  (5, 'Shahana Begum', '01911000005', '$2y$10$placeholderplaceholderplaceholde', 'owner');
+  (5, 'Shahana Begum', '01911000005', '$2y$10$placeholderplaceholderplaceholde', 'owner'),
+  (6, 'Kamal Hossain', '01611000006', '$2y$10$placeholderplaceholderplaceholde', 'owner'),
+  (7, 'Support Staff', '01811000007', '$2y$10$placeholderplaceholderplaceholde', 'admin');
+
+-- the platform admins: user 4 runs everything, user 7 only does support
+INSERT INTO admin_profiles (user_id, admin_role, job_title) VALUES
+  (4, 'super_admin', 'Platform lead'),
+  (7, 'support',     'Customer support');
 
 INSERT INTO shops (shop_id, owner_user_id, area_id, name, shop_type, trade_licence_no, address, phone,
                    status, verified_by, verified_at) VALUES
   (1, 1, 1, 'Rahim General Store', 'grocery',  'TL-DNCC-10001', 'Road 3, Mirpur 10', '01711000001', 'active', 4, NOW()),
-  (2, 5, 1, 'Ma Pharmacy',         'pharmacy', 'TL-DNCC-10002', 'Road 5, Mirpur 10', '01911000005', 'active', 4, NOW());
+  (2, 5, 1, 'Ma Pharmacy',         'pharmacy', 'TL-DNCC-10002', 'Road 5, Mirpur 10', '01911000005', 'active', 4, NOW()),
+  (3, 6, 1, 'Kamal Store',         'grocery',  NULL,            'Road 9, Mirpur 10', '01611000006', 'pending', NULL, NULL);
 
 -- Salma may give credit; Babul may not
 INSERT INTO shop_staff (shop_id, user_id, staff_role, can_give_credit, joined_on) VALUES
@@ -133,7 +141,48 @@ UPDATE shop_customers SET credit_limit = 4000 WHERE shop_customer_id = 1;
 SELECT table_name, record_id, old_value, new_value, changed_by FROM audit_log;
 
 -- 2.11 Events are installed
-SHOW EVENTS;                                                               -- EXPECT 5 events
+SHOW EVENTS;                                                               -- EXPECT 6 events
+
+-- 2.12 Shop verification: Kamal applies, the admin declines with a comment,
+--      Kamal sends it again and the admin approves it
+SET @app_user = 'Kamal Hossain';
+INSERT INTO shop_verifications (shop_id, submitted_by, legal_name, business_type, trade_licence_no,
+       licence_authority, licence_expiry, owner_name_on_nid, owner_nid, owner_dob, owner_address,
+       shop_address, area_id)
+VALUES (3, 6, 'Kamal Store', 'sole_proprietorship', 'TL-DNCC-10003', 'Dhaka North City Corporation',
+        CURDATE() + INTERVAL 1 YEAR, 'Kamal Hossain', '1234567890', '1985-01-01', 'Mirpur 10',
+        'Road 9, Mirpur 10', 1);
+SET @v1 = LAST_INSERT_ID();
+SET @app_user = 'Platform Admin';
+CALL sp_review_shop_verification(@v1, 4, 'reject', 'The NID number does not match the licence.', 'owner', @st);
+SELECT @st;                                                                -- EXPECT pending
+INSERT INTO shop_verifications (shop_id, submitted_by, legal_name, business_type, trade_licence_no,
+       licence_authority, licence_expiry, owner_name_on_nid, owner_nid, owner_dob, owner_address,
+       shop_address, area_id)
+VALUES (3, 6, 'Kamal Store', 'sole_proprietorship', 'TL-DNCC-10003', 'Dhaka North City Corporation',
+        CURDATE() + INTERVAL 1 YEAR, 'Kamal Hossain', '1234567891', '1985-01-01', 'Mirpur 10',
+        'Road 9, Mirpur 10', 1);
+SET @v2 = LAST_INSERT_ID();
+CALL sp_review_shop_verification(@v2, 4, 'approve', NULL, NULL, @st);
+SELECT @st;                                                                -- EXPECT active
+SELECT status, verified_by, trade_licence_no FROM shops WHERE shop_id = 3; -- EXPECT active, 4, TL-DNCC-10003
+SELECT verification_id, status, earlier_rejections, hours_waiting FROM v_verification_queue;
+--     EXPECT 2 rows: @v1 rejected (0 earlier), @v2 approved (1 earlier)
+
+-- 2.13 Login lock: 5 wrong passwords in a row lock the number for 15 minutes
+INSERT INTO login_events (user_id, identifier, success, failure_reason) VALUES
+  (1, '01711000001', 0, 'bad_password'), (1, '01711000001', 0, 'bad_password'),
+  (1, '01711000001', 0, 'bad_password'), (1, '01711000001', 0, 'bad_password'),
+  (1, '01711000001', 0, 'bad_password');
+SELECT fn_login_locked_until('01711000001') AS locked_until;               -- EXPECT about NOW() + 15 min
+INSERT INTO login_events (user_id, identifier, success) VALUES (1, '01711000001', 1);
+SELECT fn_login_locked_until('01711000001') AS locked_until;               -- EXPECT NULL (a good login resets it)
+
+-- 2.14 Shop status and admin changes are logged
+UPDATE shops SET status = 'suspended', status_note = 'Testing the log' WHERE shop_id = 2;
+UPDATE shops SET status = 'active', status_note = NULL WHERE shop_id = 2;
+SELECT table_name, record_id, changed_by FROM audit_log WHERE table_name IN ('shops', 'shop_verifications');
+--     EXPECT shop_verifications x2 (reject, approve), shops x3 (approve, suspend, back)
 
 
 -- =====================================================================
@@ -212,5 +261,59 @@ INSERT INTO customers (phone, full_name) VALUES ('12345', 'Test Person');
 --      EXPECT: This customer account is blocked or closed; no new credit
 UPDATE shop_customers SET status = 'blocked', blocked_reason = 'Unpaid for 6 months' WHERE shop_customer_id = 3;
 CALL sp_record_credit_sale(3, 1, '[{"shop_product_id": 1, "qty": 1}]', NULL, @x);
+
+-- 3.19 Approving a request twice
+--      EXPECT: This request was already reviewed or withdrawn
+CALL sp_review_shop_verification(2, 4, 'approve', NULL, NULL, @x);
+
+-- 3.20 Declining without saying why
+--      EXPECT: Tell the shop what to fix (at least 10 characters)
+CALL sp_review_shop_verification(2, 4, 'reject', 'no', NULL, @x);
+
+-- 3.21 A support admin reviewing a shop
+--      EXPECT: Only a super admin or a reviewer can review shops
+CALL sp_review_shop_verification(2, 7, 'approve', NULL, NULL, @x);
+
+-- 3.22 Someone other than the owner applying, or a live shop applying
+--      EXPECT: Only the shop owner can apply for verification
+INSERT INTO shop_verifications (shop_id, submitted_by, legal_name, business_type, owner_name_on_nid,
+       owner_nid, owner_dob, owner_address, shop_address, area_id)
+VALUES (1, 2, 'x', 'sole_proprietorship', 'x', '1234567890', '1990-01-01', 'x', 'x', 1);
+
+-- 3.23 Putting a shop live without an approved verification
+--      EXPECT: A shop goes live only after its verification request is approved
+UPDATE shops SET status = 'pending', verified_by = NULL, verified_at = NULL WHERE shop_id = 2;
+UPDATE shops SET status = 'active', verified_by = 4, verified_at = NOW() WHERE shop_id = 2;
+
+-- 3.24 Closing a shop that is still owed money
+--      EXPECT: Customers still owe this shop money. Collect or write it off before closing.
+UPDATE shops SET status = 'closed', status_note = 'Stopped trading' WHERE shop_id = 1;
+
+-- 3.25 Suspending a shop without a reason
+--      EXPECT: Give a reason (at least 5 characters)
+UPDATE shops SET status = 'suspended' WHERE shop_id = 1;
+
+-- 3.26 Suspending the only super admin
+--      EXPECT: DokanKhata needs at least one active super admin
+UPDATE users SET status = 'suspended' WHERE user_id = 4;
+
+-- 3.27 Giving an admin role to a shop owner
+--      EXPECT: Only admin accounts can have an admin role
+INSERT INTO admin_profiles (user_id, admin_role) VALUES (1, 'support');
+
+-- 3.28 Paying by a wallet the shop doesn't take
+--      EXPECT: This shop does not take this payment method
+UPDATE shops SET accept_rocket = 0 WHERE shop_id = 1;
+CALL sp_record_payment(1, 10, 'rocket', '123456789012', 1, @x);
+
+-- 3.29 A NID with the wrong number of digits (on a new pending shop)
+--      EXPECT: CONSTRAINT `ck_shop_verifications_nid` failed
+INSERT INTO shops (shop_id, owner_user_id, area_id, name, shop_type, address, phone)
+VALUES (4, 6, 1, 'Kamal Store 2', 'grocery', 'Road 10, Mirpur 10', '01611000006');
+INSERT INTO shop_verifications (shop_id, submitted_by, legal_name, business_type, trade_licence_no,
+       licence_authority, licence_expiry, owner_name_on_nid, owner_nid, owner_dob, owner_address,
+       shop_address, area_id)
+VALUES (4, 6, 'x', 'sole_proprietorship', 'TL-1', 'x', CURDATE() + INTERVAL 1 YEAR, 'x', '123',
+        '1990-01-01', 'x', 'x', 1);
 
 -- End of test. Import schema.sql again before importing seed.sql.

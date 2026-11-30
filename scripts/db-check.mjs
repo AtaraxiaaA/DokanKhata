@@ -17,24 +17,30 @@ const checks = [
   [
     'tables',
     `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'`,
-    23,
+    28,
   ],
-  ['views', `SELECT COUNT(*) FROM information_schema.views WHERE table_schema = DATABASE()`, 6],
+  ['views', `SELECT COUNT(*) FROM information_schema.views WHERE table_schema = DATABASE()`, 7],
   [
     'procedures',
-    `SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema = DATABASE()`,
-    7,
+    `SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema = DATABASE() AND routine_type = 'PROCEDURE'`,
+    8,
+  ],
+  [
+    'functions',
+    `SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema = DATABASE() AND routine_type = 'FUNCTION'`,
+    1,
   ],
   [
     'triggers',
     `SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema = DATABASE()`,
-    13,
+    27,
   ],
-  ['events', `SELECT COUNT(*) FROM information_schema.events WHERE event_schema = DATABASE()`, 5],
+  ['events', `SELECT COUNT(*) FROM information_schema.events WHERE event_schema = DATABASE()`, 6],
   ['shops', 'SELECT COUNT(*) FROM shops', null],
   ['customers', 'SELECT COUNT(*) FROM customers', null],
   ['credit_sales', 'SELECT COUNT(*) FROM credit_sales', null],
   ['payments', 'SELECT COUNT(*) FROM payments', null],
+  ['super admins', "SELECT COUNT(*) FROM admin_profiles WHERE admin_role = 'super_admin'", null],
 ];
 
 let ok = true;

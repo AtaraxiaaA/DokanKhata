@@ -43,22 +43,35 @@ Every non-2xx response has this shape:
 |---|---|---|
 | 400 | `VALIDATION` | zod rejected the input (`details` lists the fields) |
 | 401 | `UNAUTHORIZED` / `BAD_CREDENTIALS` | Not logged in / wrong password |
-| 403 | `FORBIDDEN` / `SUSPENDED` | Wrong role, not your shop, not allowed to give credit |
+| 403 | `FORBIDDEN` / `SUSPENDED` / `CLOSED` | Wrong role, not your shop, not allowed to give credit, admin role can't do it, sign-ups paused |
 | 404 | `NOT_FOUND` | Record or endpoint missing |
 | 409 | `DUPLICATE` | Unique key, e.g. the same bKash TrxID twice |
 | 422 | `BUSINESS_RULE` / `CHECK_FAILED` | A database rule said no |
+| 429 | `LOCKED` | Too many wrong passwords, try again later |
 
 ## Auth
 
 - Login by phone or email; passwords are bcrypt (the seed uses PHP `$2y$` hashes, which work as-is).
 - Session: a random 32-byte token in an `HttpOnly; SameSite=Lax` cookie. The DB stores only `sha256(token)` in `user_sessions`. Logout deletes the row.
 - Roles: `owner`, `staff` (`manager`/`cashier` via `shop_staff`), `customer`, `admin`. Shop membership is checked on every `/shops/:shopId/*` request, and the procedures check it again.
+- Admins also have an admin role in `admin_profiles` (`super_admin`, `reviewer`, `support`). `requireAdmin('<permission>')` guards every admin write, using `ROLE_PERMISSIONS` from `packages/shared`. Reading is open to every admin.
+- Every login attempt is saved in `login_events`. `fn_login_locked_until()` locks a phone/email after too many wrong passwords in a row (numbers in `platform_settings`), and the API answers 429.
+- Everyone has `/account` for their own profile, password and sessions. Changing the password logs out every other device.
 
-## Database objects (23 tables, 6 views, 7 procedures, 13 triggers, 5 events)
+## Shop verification
+
+1. A new shop registers and starts as `pending`. It can set things up, but sales and payments return 403.
+2. The owner fills in Settings > Verification. `POST /shops/:id/verification` inserts a `shop_verifications` row. `trg_shop_verifications_bi` checks that it's the owner, the shop is pending, and there is a licence if the platform requires one. The unique key on `open_shop_id` allows only one waiting request.
+3. The admin's bell polls `/admin/notifications` and pops up new requests. The review page shows what was sent, automatic checks (licence or NID used elsewhere, names, age, address) and earlier requests.
+4. The admin decides with `sp_review_shop_verification`. Approving sets the shop `active` and saves the licence number. Declining keeps it `pending` and saves the comment plus flagged sections, which the owner sees highlighted when they send it again.
+
+## Database objects (28 tables, 7 views, 8 procedures + 1 function, 27 triggers, 6 events)
 
 See the README for the full list. Added in the skeleton:
 
 - `user_sessions`: API login sessions
 - `festivals`: Eid/Puja/Pohela Boishakh dates for the festival-spike report (Q9)
+
+Added for verification and the admin panel: `shop_verifications`, `admin_profiles`, `login_events`, `platform_settings`, `announcements`, the view `v_verification_queue`, `sp_review_shop_verification`, `fn_login_locked_until` and triggers T14–T27.
 
 Shared bits of the API worth knowing: `lib/ownership.ts` (checks a record belongs to the shop in the URL), `lib/statement.ts` (Q7, used by the shop ledger and the portal), `withTx()` in `db.ts` (for requests that write to several tables).

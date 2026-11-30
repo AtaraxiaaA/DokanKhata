@@ -16,13 +16,12 @@ import { Label } from '@/components/ui/label';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
-import { ApiError, errorMessage } from '@/api/client';
+import { errorMessage } from '@/api/client';
 import {
   useAddShopProduct,
   useCatalogProducts,
   useCategories,
 } from '@/api/queries/products';
-import { Money } from '@/components/app/money';
 import { PageHeader } from '@/components/app/page-header';
 import { EmptyState, ErrorState } from '@/components/app/states';
 import { useShop } from '@/lib/use-shop';

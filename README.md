@@ -48,7 +48,9 @@ The business rules live **inside the database** (constraints, triggers, stored p
 - **Cross-shop trust score (0–100).** Rebuilt every night from a customer's history at **every** shop, using one customer identity keyed by phone number.
 - **Promises, disputes and guarantors.** Covers "I'll pay on the 5th" (*promises*), customer disputes, and a *jamindar* (another customer who guarantees the account).
 - **Automated nightly jobs.** Marks sales overdue, settles promises, queues SMS reminders, refreshes trust scores and generates monthly statements.
-- **Audit trail.** Every change to a customer's credit limit, due days or account status is logged, along with who made it.
+- **Audit trail.** Every change to a customer's credit limit, due days or account status is logged, along with who made it. So are shop status changes, verification decisions, user and admin changes, and platform settings.
+- **Shop verification.** A new shop sends its trade licence, NID and location details from Settings. An admin approves it (the shop goes live) or declines it with a comment and the parts to fix. Every submission is kept, and only one can wait for review at a time.
+- **Admin roles and login security.** Super admin, reviewer and support roles, each allowed only its own part. The database always keeps one active super admin. Every login attempt is logged, and an account locks for a while after too many wrong passwords.
 - **Bangladesh-specific validation.** Mobile numbers must match `01[3-9]XXXXXXXX`, NIDs must be 10, 13 or 17 digits, areas use the 8 divisions, and payments accept cash, bKash, Nagad and Rocket (mobile payments need a TrxID).
 
 ---
@@ -76,11 +78,11 @@ docs/                         # architecture, API contract, assignments, design 
 
 | At a glance | Count |
 |---|---|
-| Tables | **23** (in 5 modules) |
-| Views | **6** |
-| Stored procedures | **7** |
-| Triggers | **13** |
-| Scheduled events | **5** |
+| Tables | **28** (in 5 modules) |
+| Views | **7** |
+| Stored procedures | **8** (+ 1 function) |
+| Triggers | **27** |
+| Scheduled events | **6** |
 
 ---
 
@@ -154,14 +156,18 @@ Every seeded user has the password **`dokan123`**. The hashes are real PHP `pass
 
 | Role | Name | Phone | Notes |
 |---|---|---|---|
-| Admin | Tanvir Ahmed | `01927948204` | `tanvir.ahmed@example.com` |
+| Admin | Tanvir Ahmed | `01927948204` | Super admin, `tanvir.ahmed@example.com` |
+| Admin | Sadia Islam | `01912345603` | Support admin (can't review shops) |
+| Owner | Farzana Yasmin | `01445619038` | Ma Cosmetics, verification waiting for review |
+| Owner | Kamal Hossain | `01712345601` | Sonali Medicine Corner, declined once and sent again |
+| Owner | Rezaul Karim | `01812345602` | Notun Bazar Fresh Mart, hasn't applied yet |
 | Owner | Rahim Uddin | `01534490777` | Rahim General Store |
 | Manager | Jamal Hossain | `01568634607` | Rahim General Store |
 | Customer | Fahim Sikder | `01394132777` | Customer portal (accounts at 2 shops) |
 
 ### What the sample data contains
 
-About nine months of activity across **9 shops in 7 areas**: 96 customers holding 133 shop accounts, 3,314 credit sales, 2,090 payments (cash, bKash, Nagad, Rocket), plus returns, discounts, disputes, promises, write-offs and SMS reminders.
+About nine months of activity across **9 trading shops** (plus 2 just-registered ones waiting for verification): 96 customers holding 133 shop accounts, 3,314 credit sales, 2,090 payments (cash, bKash, Nagad, Rocket), plus returns, discounts, disputes, promises, write-offs and SMS reminders.
 
 It also has the cases the reports are meant to catch: customers owing 3–4 shops at once, debtors who vanished months ago, accounts whose limit was cut below what they owe, a cashier with far too many disputed sales, perfect payers, and a credit rush before Eid and Durga Puja. The data comes from `db/generator/make_seed.py`; change the generator and run `npm run db:seed`, never edit `seed.sql` by hand.
 
@@ -179,6 +185,13 @@ erDiagram
     users ||--o{ shop_staff : "works as"
     shops ||--o{ shop_staff : "employs"
     users |o--o| customers : "portal login"
+    users ||--o| admin_profiles : "admin role"
+    users ||--o{ login_events : "tries to log in"
+    shops ||--o{ shop_verifications : "applies"
+    areas ||--o{ shop_verifications : "located in"
+    users ||--o{ shop_verifications : "submits / reviews"
+    users ||--o{ announcements : "posts"
+    users ||--o{ platform_settings : "last changed"
 
     shops ||--o{ shop_customers : "has accounts"
     customers ||--o{ shop_customers : "holds accounts"
@@ -222,9 +235,14 @@ erDiagram
 |---|---|
 | `areas` | Location hierarchy (area → thana → district → division) for area-wise risk reports. |
 | `users` | One login table for every role: `owner`, `staff`, `customer`, `admin`. Passwords are stored only as bcrypt hashes. |
-| `shops` | Registered shops. A shop starts as `pending` and an admin must verify it before it goes live. Holds the default credit limit (Tk 5,000) and due days (15). |
+| `shops` | Registered shops. A shop starts as `pending` and goes live only when an admin approves its verification request. Holds the default credit limit and due days, which wallets it takes (and their numbers), its SMS reminder timing and its receipt note. |
 | `shop_staff` | Which users work at which shop (`manager` / `cashier`), and whether each one may give credit. |
 | `user_sessions` | API login sessions. Only a SHA-256 hash of the cookie token is stored; deleting a row logs that device out. |
+| `admin_profiles` | What each platform admin may do: `super_admin`, `reviewer` or `support` (1:1 with an admin user). |
+| `login_events` | Every login attempt, good or bad, with the IP and browser. Feeds the lockout and the admin's login activity page. |
+| `platform_settings` | Switches the admins change without a deploy: sign-ups open, licence required, review time target, lockout policy, session length, new-shop defaults, support contacts. |
+| `shop_verifications` | A shop owner's application to get verified (business, licence, owner NID, location) and the admin's decision. Append-only; one open request per shop (unique key on a generated column). |
+| `announcements` | Banners from the DokanKhata team for everyone, shops, customers or admins, with an optional end time. |
 
 ### Module B: Customers
 
@@ -276,6 +294,7 @@ erDiagram
 | `v_shop_outstanding` | Per shop: how many customers owe money, the total outstanding and how much of it is overdue. |
 | `v_customer_exposure` | One customer's **total debt across all shops**, and how many shops they owe. |
 | `v_aging` | Each shop's receivables split by lateness: not yet due, 1–30, 31–60, 61–90 and 90+ days. |
+| `v_verification_queue` | Every verification request with its shop, owner, hours waiting and red flags (licence on another shop, NID under another name, earlier declines). |
 
 ---
 
@@ -290,6 +309,8 @@ erDiagram
 | `sp_calculate_trust_score(customer_id)` | Recalculates one customer's score from their history at all shops. |
 | `sp_refresh_all_trust_scores()` | Loops over every customer with a cursor and recalculates each score. |
 | `sp_generate_statements(month)` | Builds or rebuilds month-end statements for every account that has had any credit up to the end of that month. Safe to run more than once. |
+| `sp_review_shop_verification(request, admin, decision, note, flags, OUT shop_status)` | Approves or declines a verification request in one transaction, with the request row locked. Approving makes the shop live and saves its licence number; declining needs a reason. Only a super admin or reviewer can do it. |
+| `fn_login_locked_until(identifier)` *(function)* | When a phone/email may try to log in again, or NULL. Counts wrong passwords since the last good login, using the limits in `platform_settings`. |
 
 ---
 
@@ -310,6 +331,20 @@ erDiagram
 | T11 | `trg_disputes_au` | Restores the sale's normal status when the dispute is resolved. |
 | T12 | `trg_customer_guarantors_bi` | A customer can't guarantee themselves, and the guarantor must be a customer of the same shop. |
 | T13 | `trg_shop_customers_au` | Logs every change to a credit limit, due days or account status in `audit_log`. |
+| T14 | `trg_payments_bi` | A shop can only be paid by bKash, Nagad or Rocket if it takes that method. |
+| T15 | `trg_shops_bu` | A closed shop stays closed; a pending shop goes live only through an approved verification; suspending or closing needs a reason; a shop can't close while it's owed money. |
+| T16 | `trg_shops_au` | Logs shop status, name, licence, credit-default and payment-method changes. |
+| T17 | `trg_users_bu` | The last active super admin can't be suspended. |
+| T18 | `trg_users_au` | Logs suspensions, name/email edits and password changes (never the hash). |
+| T19 | `trg_admin_profiles_bi` | Only admin logins can have an admin role. |
+| T20 | `trg_admin_profiles_bu` | The last super admin can't be demoted. |
+| T21 | `trg_admin_profiles_bd` | Admin profiles are never deleted (suspend the login instead). |
+| T22 | `trg_admin_profiles_ai` | Logs new admins. |
+| T23 | `trg_admin_profiles_au` | Logs admin role changes. |
+| T24 | `trg_shop_verifications_bi` | A request must come from the owner of a pending shop, and carry a trade licence when the platform requires one. |
+| T25 | `trg_shop_verifications_bu` | A reviewed or withdrawn request is final, and the owner's answers can't be edited after sending. |
+| T26 | `trg_shop_verifications_au` | Logs every verification decision. |
+| T27 | `trg_platform_settings_au` | Logs platform setting changes. |
 
 > **Bulk loading:** the checking and bookkeeping triggers skip their work while the session variable `@disable_triggers` is set. `seed.sql` uses this to load already-validated history quickly. Normal use never sets it.
 
@@ -321,9 +356,10 @@ erDiagram
 |---|---|---|
 | `ev_mark_overdue` | Daily, 00:05 | Marks unpaid sales past their due date as `overdue`. |
 | `ev_check_promises` | Daily, 00:10 | Marks a promise `kept` if enough was paid by the promised date, otherwise `broken` once the date passes. |
-| `ev_queue_reminders` | Daily, 00:15 | Queues SMS reminders 1–3 days before the due date, on the due date, and once a sale is 7+ days late. |
+| `ev_queue_reminders` | Daily, 00:15 | Queues SMS reminders before the due date, on the due date, and once a sale is late. Each shop sets the days (default 3 before, 7 late) or turns reminders off. |
 | `ev_trust_scores` | Daily, 00:30 | Calls `sp_refresh_all_trust_scores()`. |
 | `ev_monthly_statements` | 1st of each month, 01:00 | Generates statements for the month that just ended. |
+| `ev_cleanup_sessions` | Daily, 00:45 | Deletes expired sessions and login attempts older than 180 days, and turns off announcements whose end time has passed. |
 
 ---
 
