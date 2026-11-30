@@ -1,4 +1,4 @@
-// react-query hooks for the shop reports (aging, top debtors, trend, festival...)
+// react-query hooks for the shop reports (aging, top debtors, trend, festival, staff...)
 import { useQuery } from '@tanstack/react-query';
 import { api, call } from '@/api/client';
 
@@ -8,6 +8,7 @@ export const reportKeys = {
     ['reports', shopId, 'top-debtors', limit] as const,
   trend: (shopId: number, months: number) => ['reports', shopId, 'trend', months] as const,
   festival: (shopId: number) => ['reports', shopId, 'festival'] as const,
+  staff: (shopId: number) => ['reports', shopId, 'staff'] as const,
 };
 
 export function useAgingReport(shopId: number) {
@@ -49,5 +50,14 @@ export function useFestival(shopId: number) {
     queryKey: reportKeys.festival(shopId),
     queryFn: () =>
       call(api.shops[':shopId'].reports.festival.$get({ param: { shopId: String(shopId) } })),
+  });
+}
+
+// owner / manager only. Without from/to the server uses its default period.
+export function useStaffReport(shopId: number) {
+  return useQuery({
+    queryKey: reportKeys.staff(shopId),
+    queryFn: () =>
+      call(api.shops[':shopId'].reports.staff.$get({ param: { shopId: String(shopId) }, query: {} })),
   });
 }
