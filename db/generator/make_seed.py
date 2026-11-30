@@ -1277,6 +1277,172 @@ for sp in shop_products:
     sp['updated_at'] = max(changes) if sp['track_stock'] else max(c for c in changes if c)
 
 # ----------------------------------------------------------------------------
+# platform: shop settings, verification requests, admin team, logins, notices
+# (own RNG so adding these never changes the phones/ids made above)
+# ----------------------------------------------------------------------------
+vrng = random.Random(1971)
+
+# payment methods each shop takes: only the wallets it was actually paid with
+used_methods = {}
+for p in payments_all:
+    used_methods.setdefault(p['_acc']['shop']['shop_id'], set()).add(p['method'])
+for sh in shops:
+    got = used_methods.get(sh['shop_id'], {'cash', 'bkash', 'nagad', 'rocket'})
+    sh.update(email=sh['_owner']['email'], accept_bkash=int('bkash' in got), accept_nagad=int('nagad' in got),
+              accept_rocket=int('rocket' in got),
+              bkash_number=sh['phone'] if 'bkash' in got else None,
+              nagad_number=sh['phone'] if 'nagad' in got and sh['shop_id'] % 2 else None,
+              rocket_number=None, reminders_enabled=1, reminder_days_before=3, overdue_reminder_days=7,
+              receipt_note=None, status_note=None)
+shops[0]['receipt_note'] = 'ধন্যবাদ! Pay by bKash to 01534490777 and keep the TrxID.'
+shops[1]['reminder_days_before'] = 5          # pharmacy gives people more notice
+shops[5]['reminders_enabled'] = 0             # tea stall does it face to face
+
+# two more shops that only just signed up (no customers yet), so the
+# verification queue has a declined-then-resent case and a not-applied-yet case
+for spec, owner_name, owner_phone, created_days in [
+        (dict(name='Sonali Medicine Corner', type='pharmacy', area=3, licence='DNCC/TL/2026/061902',
+              address='House 12, Road 3, Mohammadpur, Dhaka', limit=3000, due=30), 'Kamal Hossain',
+         '01712345601', 9),
+        (dict(name='Notun Bazar Fresh Mart', type='grocery', area=7, licence=None,
+              address='Notun Bazar Road, Rampura, Dhaka', limit=5000, due=15), 'Rezaul Karim',
+         '01812345602', 2)]:
+    created = T(created_days, 660)
+    owner = add_user(owner_name, 'owner', created, T(1, 700), phone=owner_phone)
+    shops.append(dict(
+        shop_id=len(shops) + 1, owner_user_id=owner['user_id'], area_id=spec['area'], name=spec['name'],
+        shop_type=spec['type'], trade_licence_no=spec['licence'], address=spec['address'], phone=owner_phone,
+        default_credit_limit=m(spec['limit']), default_due_days=spec['due'], status='pending',
+        verified_by=None, verified_at=None, created_at=created, updated_at=created, _owner=owner, _spec=spec,
+        _staff=[], _products=[], email=owner['email'], accept_bkash=1, accept_nagad=1, accept_rocket=1,
+        bkash_number=None, nagad_number=None, rocket_number=None, reminders_enabled=1, reminder_days_before=3,
+        overdue_reminder_days=7, receipt_note=None, status_note=None))
+
+# a third admin who looks after user accounts
+support_admin = add_user('Sadia Islam', 'admin', T(60, 600), T(1, 560), phone='01912345603')
+admin_profiles = [
+    dict(user_id=admins[0]['user_id'], admin_role='super_admin', job_title='Platform lead', added_by=None,
+         added_at=admins[0]['created_at']),
+    dict(user_id=admins[1]['user_id'], admin_role='reviewer', job_title='Verification officer',
+         added_by=admins[0]['user_id'], added_at=admins[1]['created_at']),
+    dict(user_id=support_admin['user_id'], admin_role='support', job_title='Customer support',
+         added_by=admins[0]['user_id'], added_at=support_admin['created_at']),
+]
+
+AUTHORITY = {'DNCC': 'Dhaka North City Corporation', 'DSCC': 'Dhaka South City Corporation',
+             'SCC': 'Sylhet City Corporation', 'CCC': 'Chattogram City Corporation'}
+LANDMARKS = ['Next to the mosque', 'Opposite the bus stand', 'Beside Sonali Bank', 'Near the school gate',
+             'Ground floor of the market', 'Corner of the main road']
+
+
+def nid():
+    while True:
+        n = vrng.choice('123456789') + ''.join(vrng.choices('0123456789', k=vrng.choice([10, 13, 17]) - 1))
+        if n not in used_nids:
+            used_nids.add(n)
+            return n
+
+
+verifications = []
+
+
+def add_verification(sh, submitted, status, reviewer=None, reviewed=None, note=None, flags=None, **over):
+    lic = over.get('licence', sh['trade_licence_no'])
+    sh.setdefault('_nid', nid())
+    sh.setdefault('_dob', D(vrng.randint(26, 60) * 365 + vrng.randint(0, 300)))
+    v = dict(verification_id=len(verifications) + 1, shop_id=sh['shop_id'], submitted_by=sh['owner_user_id'],
+             legal_name=over.get('legal_name', sh['name']),
+             business_type='partnership' if sh['shop_id'] == 3 else 'sole_proprietorship',
+             trade_licence_no=lic,
+             licence_authority=AUTHORITY[lic.split('/')[0]] if lic else None,
+             licence_expiry=over.get('expiry', D(-vrng.randint(120, 330))) if lic else None,
+             tin_no=''.join(vrng.choices('0123456789', k=12)) if vrng.random() < 0.5 else None,
+             established_year=TODAY.year - vrng.randint(1, 18),
+             owner_name_on_nid=sh['_owner']['full_name'], owner_nid=sh['_nid'], owner_dob=sh['_dob'],
+             owner_address=over.get('owner_address', sh['address']),
+             shop_address=sh['address'], area_id=sh['area_id'], landmark=vrng.choice(LANDMARKS),
+             note_to_admin=over.get('note_to_admin'),
+             status=status, submitted_at=submitted, reviewed_by=reviewer, reviewed_at=reviewed,
+             review_note=note, flagged_sections=flags)
+    verifications.append(v)
+    return v
+
+
+for sh in shops[:8]:
+    # owners applied a few hours after signing up and an admin approved it (that's verified_at)
+    submitted = sh['created_at'] + dt.timedelta(hours=vrng.randint(2, 6))
+    if sh['shop_id'] == 3:
+        # Bismillah was declined once: the licence holder's name didn't match the NID
+        add_verification(sh, submitted, 'rejected', admins[1]['user_id'], submitted + dt.timedelta(hours=5),
+                         note='The NID belongs to Abdul Haque but the licence is in the name of Haque Traders. '
+                              'Add your partner as a co-owner or send the licence in your own name.',
+                         flags='business,owner', legal_name='Haque Traders')
+        submitted += dt.timedelta(hours=9)
+    note = 'Tea stall, no trade licence. Small trader under the ward councillor.' if not sh['trade_licence_no'] else None
+    add_verification(sh, min(submitted, sh['verified_at'] - dt.timedelta(hours=2)), 'approved',
+                     sh['verified_by'], sh['verified_at'], note=note)
+
+# shop 9: applied 3 days ago and is still waiting (past the 48 hour target)
+add_verification(shops[8], T(3, 1230), 'submitted',
+                 note_to_admin='We opened last month. The licence renewal receipt is with me if you need it.')
+# shop 10: declined for an expired licence, then sent again yesterday
+# (the licence they typed ran out a week ago, the day after they sent it)
+add_verification(shops[9], T(8, 700), 'rejected', admins[1]['user_id'], T(7, 640),
+                 note='Your trade licence has expired. Renew it with the city corporation and send '
+                      'the new expiry date.', flags='business', expiry=D(7))
+add_verification(shops[9], T(1, 900), 'submitted', expiry=D(-360),
+                 note_to_admin='Renewed the licence, new expiry is next year.')
+# shop 11 signed up 2 days ago and hasn't applied yet
+
+# login attempts: every last login, plus a normal week for staff and admins,
+# and a few bad ones so the security page has something to show
+AGENTS = ['Mozilla/5.0 (Linux; Android 13; SM-A145F) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36',
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36',
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 Version/17.5 Safari/605.1.15']
+user_agent = {u['user_id']: vrng.choice(AGENTS) for u in users}
+user_ip = {u['user_id']: f'103.{vrng.randint(4, 250)}.{vrng.randint(0, 255)}.{vrng.randint(1, 254)}' for u in users}
+login_events = []
+
+
+def login(u, t, ok=True, reason=None, ident=None, ip=None):
+    login_events.append(dict(user_id=u['user_id'] if u else None, identifier=ident or u['phone'],
+                             success=1 if ok else 0, failure_reason=reason,
+                             ip_address=ip or user_ip[u['user_id']],
+                             user_agent=user_agent[u['user_id']] if u else AGENTS[1], created_at=t))
+
+
+for u in users:
+    if u['role'] in ('admin', 'owner', 'staff') and u['status'] == 'active':
+        for day in range(14, 1, -1):
+            if vrng.random() < 0.55 and D(day) >= u['created_at'].date():
+                login(u, T(day, vrng.randint(420, 1260)))
+    if u['last_login_at']:
+        login(u, u['last_login_at'])
+login(shops[0]['_owner'], T(3, 470), False, 'bad_password')
+login(shops[0]['_owner'], T(3, 471), False, 'bad_password')
+login(admins[1], T(2, 990), False, 'bad_password')
+left_staff = next(u for u in users if u['role'] == 'staff' and u['status'] == 'suspended')
+login(left_staff, T(5, 800), False, 'suspended')
+for k in range(6):   # somebody guessing at a number that isn't on DokanKhata
+    login(None, T(2, 130 + k), False, 'unknown_user', ident='01711000000', ip='45.120.38.17')
+login_events.sort(key=lambda e: e['created_at'])
+for i, e in enumerate(login_events, 1):
+    e['event_id'] = i
+
+announcements = [
+    dict(announcement_id=1, title='New in Settings: payments, reminders and verification',
+         body='Pick which wallets you take and add your bKash/Nagad numbers, choose when SMS reminders go out, '
+              'and new shops can now apply for verification from Settings. We answer within 48 hours.',
+         audience='shops', tone='info', starts_at=T(10, 600), ends_at=None, is_active=1,
+         created_by=admins[0]['user_id'], created_at=T(10, 600)),
+    dict(announcement_id=2, title='SMS reminders were late on Friday',
+         body='Our SMS provider was down for a few hours. All queued reminders have now been sent.',
+         audience='everyone', tone='warning', starts_at=T(20, 540), ends_at=T(17, 540), is_active=0,
+         created_by=admins[0]['user_id'], created_at=T(20, 540)),
+]
+
+# ----------------------------------------------------------------------------
 # PHP-compatible bcrypt hashes for the demo password
 # ----------------------------------------------------------------------------
 php = ('$n = (int)$argv[1]; for ($i = 0; $i < $n; $i++) '
@@ -1385,11 +1551,26 @@ insert('areas', ['area_id', 'name', 'thana', 'district', 'division'],
        [dict(area_id=i, name=a[0], thana=a[1], district=a[2], division=a[3]) for i, a in enumerate(AREAS, 1)])
 insert('users', ['user_id', 'full_name', 'phone', 'email', 'password_hash', 'role', 'status', 'last_login_at',
                  'created_at', 'updated_at'], users,
-       note='users: 2 admins, 9 shop owners, 9 staff (1 has left), 10 customers with a portal login')
+       note='users: 3 admins, 11 shop owners, 9 staff (1 has left), 10 customers with a portal login')
 insert('shops', ['shop_id', 'owner_user_id', 'area_id', 'name', 'shop_type', 'trade_licence_no', 'address',
-                 'phone', 'default_credit_limit', 'default_due_days', 'status', 'verified_by', 'verified_at',
-                 'created_at', 'updated_at'], shops,
-       note='shops: 8 verified and trading, 1 still waiting for admin verification')
+                 'phone', 'email', 'default_credit_limit', 'default_due_days', 'accept_bkash', 'accept_nagad',
+                 'accept_rocket', 'bkash_number', 'nagad_number', 'rocket_number', 'reminders_enabled',
+                 'reminder_days_before', 'overdue_reminder_days', 'receipt_note', 'status', 'status_note',
+                 'verified_by', 'verified_at', 'created_at', 'updated_at'], shops,
+       note='shops: 8 verified and trading, 3 still waiting for admin verification')
+insert('admin_profiles', ['user_id', 'admin_role', 'job_title', 'added_by', 'added_at'], admin_profiles,
+       note='admin_profiles: a super admin, a verification reviewer and a support admin')
+insert('shop_verifications', ['verification_id', 'shop_id', 'submitted_by', 'legal_name', 'business_type',
+                              'trade_licence_no', 'licence_authority', 'licence_expiry', 'tin_no',
+                              'established_year', 'owner_name_on_nid', 'owner_nid', 'owner_dob', 'owner_address',
+                              'shop_address', 'area_id', 'landmark', 'note_to_admin', 'status', 'submitted_at',
+                              'reviewed_by', 'reviewed_at', 'review_note', 'flagged_sections'], verifications,
+       note='shop_verifications: every live shop was approved once (one after a decline); two requests wait for review')
+insert('login_events', ['event_id', 'user_id', 'identifier', 'success', 'failure_reason', 'ip_address',
+                        'user_agent', 'created_at'], login_events,
+       note='login_events: two weeks of logins, a few wrong passwords and someone guessing at an unknown number')
+insert('announcements', ['announcement_id', 'title', 'body', 'audience', 'tone', 'starts_at', 'ends_at',
+                         'is_active', 'created_by', 'created_at'], announcements)
 insert('shop_staff', ['shop_id', 'user_id', 'staff_role', 'can_give_credit', 'joined_on', 'left_on'], shop_staff)
 
 w("-- ---------------------------------------------------------------------\n-- Module B. Customers\n-- ---------------------------------------------------------------------\n")
@@ -1462,6 +1643,10 @@ SELECT 'areas' AS table_name, COUNT(*) AS row_count FROM areas
 UNION ALL SELECT 'users', COUNT(*) FROM users
 UNION ALL SELECT 'shops', COUNT(*) FROM shops
 UNION ALL SELECT 'shop_staff', COUNT(*) FROM shop_staff
+UNION ALL SELECT 'admin_profiles', COUNT(*) FROM admin_profiles
+UNION ALL SELECT 'shop_verifications', COUNT(*) FROM shop_verifications
+UNION ALL SELECT 'login_events', COUNT(*) FROM login_events
+UNION ALL SELECT 'announcements', COUNT(*) FROM announcements
 UNION ALL SELECT 'customers', COUNT(*) FROM customers
 UNION ALL SELECT 'shop_customers', COUNT(*) FROM shop_customers
 UNION ALL SELECT 'customer_guarantors', COUNT(*) FROM customer_guarantors
