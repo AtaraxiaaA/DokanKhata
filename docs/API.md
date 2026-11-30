@@ -11,10 +11,11 @@ Base URL is `/api`. Request and response bodies are JSON. Errors always look lik
 |---|---|
 | 400 `VALIDATION` | bad input (`details` says which field) |
 | 401 | not logged in |
-| 403 | wrong role, not your shop, no credit permission, or the shop isn't verified yet |
+| 403 | wrong role, not your shop, no credit permission, the shop isn't verified yet, or your admin role can't do that |
 | 404 | not found, or it belongs to another shop/customer |
 | 409 `DUPLICATE` | same phone, same TrxID, product already listed, second open dispute… |
 | 422 `BUSINESS_RULE` | the database said no (limit, stock, blocked, overpaying…). Show the message as it is. |
+| 429 `LOCKED` | too many wrong passwords in a row, try again later (login only) |
 
 ## How to call it from a page
 
@@ -32,7 +33,7 @@ await call(api.shops[':shopId'].payments.$post({ param: { shopId: '1' }, json: {
 - Field names are camelCase versions of the SQL columns. Money is a number, dates are strings (`'2026-11-27'` / `'2026-11-27 14:05:00'`); format them with `<Money>` and `formatDate()`.
 - Body shapes (zod schemas) are in `packages/shared/src/schemas/`, so you can reuse them in forms with `zodResolver`.
 
-Who can call what: `S` = owner or any staff of that shop, `M` = owner or manager only, `C` = owner or staff with "can give credit", `A` = shop must be active (verified).
+Who can call what: `S` = owner or any staff of that shop, `M` = owner or manager only, `O` = owner only, `C` = owner or staff with "can give credit", `A` = shop must be active (verified).
 
 ---
 
@@ -40,15 +41,27 @@ Who can call what: `S` = owner or any staff of that shop, `M` = owner or manager
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| POST | `/auth/login` | `{ identifier, password }` (phone or email) | `SessionUser`, sets the cookie |
+| POST | `/auth/login` | `{ identifier, password }` (phone or email) | `SessionUser` (with `adminRole` for admins), sets the cookie. Every try goes into `login_events`; 429 when locked |
 | POST | `/auth/logout` | | `{ ok }` |
 | GET | `/auth/me` | | `SessionUser` or 401 |
-| POST | `/auth/register-shop` | `{ owner: { fullName, phone, email?, password }, shop: { name, shopType, tradeLicenceNo?, areaId, address, phone? } }` | `SessionUser` (shop is `pending`), logged in |
+| POST | `/auth/register-shop` | `{ owner: { fullName, phone, email?, password }, shop: { name, shopType, tradeLicenceNo?, areaId, address, phone? } }` | `SessionUser` (shop is `pending`), logged in. 403 when an admin has paused sign-ups |
 | POST | `/auth/claim/start` | `{ phone }` | `{ firstName, shops[], demoCode }`. 404 if no shop has them, 409 if already claimed |
 | POST | `/auth/claim` | `{ phone, otp, password }` | `SessionUser` (customer), logged in. The demo OTP is `123456` |
 | GET | `/meta/health` | | DB name, event scheduler on/off |
 | GET | `/meta/areas` | | areas for dropdowns |
 | GET | `/meta/categories` | | product categories |
+| GET | `/meta/platform` | | `{ registrationsOpen, requireTradeLicence, verificationSlaHours, supportPhone, supportEmail }` |
+
+## My account: `/account`, any logged-in user
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/account` | | `{ profile, sessions (this one has current: true), logins (last 10) }` |
+| PATCH | `/account` | `{ fullName, email? }` | `{ ok }` |
+| POST | `/account/password` | `{ currentPassword, newPassword, confirmPassword }` | `{ ok, loggedOut }`. Logs out every other device |
+| DELETE | `/account/sessions/:sessionId` | | `{ ok }`. Ends one of your other sessions |
+| POST | `/account/sessions/revoke-others` | | `{ ok, loggedOut }` |
+| GET | `/account/announcements` | | live announcements for your kind of account |
 
 ## Shop: every path starts with `/shops/:shopId`
 
@@ -113,9 +126,18 @@ Who can call what: `S` = owner or any staff of that shop, `M` = owner or manager
 | S | GET | `/staff` | | staff, current first |
 | M | POST | `/staff` | `{ phone, fullName, password?, staffRole?, canGiveCredit? }` (password only for a new login) | `{ userId }` |
 | M | PATCH | `/staff/:userId` | `{ staffRole?, canGiveCredit?, left? }` | `{ ok }` |
-| S | GET | `/settings` | | shop profile |
-| M | PATCH | `/settings` | `{ name?, shopType?, tradeLicenceNo?, areaId?, address?, phone?, defaultCreditLimit?, defaultDueDays? }` | `{ ok }` |
+| S | GET | `/settings` | | shop profile, payment methods + wallet numbers, reminder timing, receipt note, `totalOutstanding` |
+| M | PATCH | `/settings` | any of `{ name, shopType, areaId, address, phone, email, defaultCreditLimit, defaultDueDays, acceptBkash, acceptNagad, acceptRocket, bkashNumber, nagadNumber, rocketNumber, remindersEnabled, reminderDaysBefore (1–7), overdueReminderDays (1–60), receiptNote }` | `{ ok }`. The trade licence comes from verification |
+| O | POST | `/settings/close` | `{ confirmName, reason }` | `{ ok }`. Refused while customers owe money |
+| M | GET | `/settings/export` | `?type=customers\|sales\|payments` | a CSV file (not JSON) |
 | S | GET | `/settings/dashboard` | | `{ kpis, aging, overLimit (Q2), vanished (Q4), dso (Q16), lowStock, dueSoon }` |
+
+### Verification (`verification.ts`)
+| | Method | Path | Body | Returns |
+|---|---|---|---|---|
+| S | GET | `/verification` | | `{ shop, latest, history, rules: { requireTradeLicence, slaHours, supportPhone, supportEmail } }` |
+| O | POST | `/verification` | `{ legalName, businessType, tradeLicenceNo?, licenceAuthority?, licenceExpiry?, tinNo?, establishedYear?, ownerNameOnNid, ownerNid, ownerDob, ownerAddress, shopAddress, areaId, landmark?, noteToAdmin?, declaration: true }` | `{ verificationId }`. 409 if one is already waiting, 422 if the shop isn't pending |
+| O | POST | `/verification/withdraw` | | `{ ok }`. Takes back the waiting request so it can be edited |
 
 ### Reports (`reports.ts`)
 | | Method | Path | Query | Returns |
@@ -140,13 +162,35 @@ Who can call what: `S` = owner or any staff of that shop, `M` = owner or manager
 
 ## Admin: `/admin/*`, admin logins only
 
-| Method | Path | Body / query | Returns |
-|---|---|---|---|
-| GET | `/admin/overview` | | `{ counts, money, recentShops, shopsByStatus }` |
-| GET | `/admin/shops` | `?status&q` | shops with owner, area, customers, money owed |
-| PATCH | `/admin/shops/:shopId/verify` | `{ action: approve\|suspend\|reactivate }` | `{ ok, status }` |
-| GET | `/admin/users` | `?role&status&q&limit&offset` | `{ rows, total }` |
-| PATCH | `/admin/users/:userId` | `{ status: active\|suspended }` | `{ ok }`. Suspending logs them out everywhere |
-| GET | `/admin/audit-log` | `?table&from&to&limit&offset` | `{ rows, total }` with old/new values parsed |
-| GET | `/admin/reports/area-risk` | `?level=area\|thana\|district` | **Q14** |
-| GET | `/admin/reports/exposure` | `?minShops=3` | **Q3** |
+Every admin can read everything. Changing things needs the right admin role (`ROLE_PERMISSIONS` in `packages/shared/src/enums.ts`): **SA** super admin, **R** reviewer, **Su** support. The procedure checks the review permission again.
+
+| Who | Method | Path | Body / query | Returns |
+|---|---|---|---|---|
+| all | GET | `/admin/overview` | | `{ counts, money, recentShops, shopsByStatus, verification, security, signups, queue }` |
+| all | GET | `/admin/notifications` | | `{ pendingVerifications, latest, slaHours, failedLogins24 }` (the bell polls this) |
+| all | GET | `/admin/verifications` | `?status&q` | `{ rows (v_verification_queue), slaHours }` |
+| all | GET | `/admin/verifications/:verificationId` | | `{ request, queue, shop, owner, history, licenceMatches, nidMatches, checks }` |
+| SA R | POST | `/admin/verifications/:verificationId/review` | `{ decision: approve\|reject, note?, flaggedSections?: [business\|owner\|location] }` (note needed to reject) | `{ ok, shopStatus }` via `sp_review_shop_verification` |
+| all | GET | `/admin/shops` | `?status&q` | shops with owner, area, customers, money owed, last verification status |
+| all | GET | `/admin/shops/:shopId` | | `{ shop, stats, staff, verifications, statusHistory }` |
+| SA R | PATCH | `/admin/shops/:shopId/status` | `{ action: suspend\|reactivate\|close, note? }` (note needed to suspend/close) | `{ ok, status }` |
+| all | GET | `/admin/users` | `?role&status&q&limit&offset` | `{ rows, total }` |
+| all | GET | `/admin/users/:userId` | | `{ user, shops, sessions, logins }` |
+| SA Su | PATCH | `/admin/users/:userId` | `{ status: active\|suspended }` | `{ ok }`. Suspending logs them out everywhere |
+| SA Su | POST | `/admin/users/:userId/reset-password` | | `{ ok, tempPassword }` (shown once) |
+| SA Su | POST | `/admin/users/:userId/logout` | | `{ ok, loggedOut }` |
+| all | GET | `/admin/admins` | | the admin team with role, sessions and reviews in 30 days |
+| SA | POST | `/admin/admins` | `{ fullName, phone, email, adminRole, jobTitle?, password? }` | `{ userId, tempPassword }` |
+| SA | PATCH | `/admin/admins/:userId` | `{ adminRole?, jobTitle? }` | `{ ok }`. Not your own role |
+| all | GET | `/admin/logins` | `?success=0\|1&role&q&from&to&limit&offset` | `{ rows, total, suspicious }` |
+| all | GET | `/admin/sessions` | `?q` | who is logged in now |
+| SA Su | DELETE | `/admin/sessions/:sessionId` | | `{ ok }` |
+| all | GET | `/admin/settings` | | platform settings with who changed them |
+| SA | PATCH | `/admin/settings` | `{ setting_key: "value", ... }` | `{ ok, updated }` |
+| all | GET | `/admin/announcements` | | all, live first |
+| SA Su | POST | `/admin/announcements` | `{ title, body, audience, tone, startsAt?, endsAt? }` | `{ announcementId }` |
+| SA Su | PATCH | `/admin/announcements/:announcementId` | same as POST | `{ ok }` |
+| SA Su | PATCH | `/admin/announcements/:announcementId/active` | `{ isActive }` | `{ ok }` |
+| all | GET | `/admin/audit-log` | `?table&from&to&limit&offset` | `{ rows, total, tables }` with old/new values parsed |
+| all | GET | `/admin/reports/area-risk` | `?level=area\|thana\|district` | **Q14** |
+| all | GET | `/admin/reports/exposure` | `?minShops=3` | **Q3** |

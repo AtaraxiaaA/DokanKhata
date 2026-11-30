@@ -65,10 +65,10 @@ async function get(cookie: string, path: string, query: Query = {}): Promise<Ent
 
 // which part of the API each role can see
 const ROLE_PREFIX: Record<Role, string[]> = {
-  owner: ['/api/auth/', '/api/meta/', '/api/shops/'],
-  manager: ['/api/auth/', '/api/meta/', '/api/shops/'],
-  customer: ['/api/auth/', '/api/meta/', '/api/portal/'],
-  admin: ['/api/auth/', '/api/meta/', '/api/admin/'],
+  owner: ['/api/auth/', '/api/meta/', '/api/account', '/api/shops/'],
+  manager: ['/api/auth/', '/api/meta/', '/api/account', '/api/shops/'],
+  customer: ['/api/auth/', '/api/meta/', '/api/account', '/api/portal/'],
+  admin: ['/api/auth/', '/api/meta/', '/api/account', '/api/admin/'],
 };
 
 // filters the pages commonly use, so they work in the demo too.
@@ -90,13 +90,33 @@ const VARIANTS: Record<string, Query[]> = {
     { limit: '50', offset: '0' },
     ...['owner', 'staff', 'customer', 'admin'].map((role) => ({ role, limit: '50', offset: '0' })),
   ],
-  '/api/admin/audit-log': [{ limit: '50', offset: '0' }],
+  '/api/admin/audit-log': [
+    { limit: '50', offset: '0' },
+    ...[
+      'shop_customers',
+      'shops',
+      'shop_verifications',
+      'users',
+      'admin_profiles',
+      'platform_settings',
+    ].map((table) => ({ table, limit: '50', offset: '0' })),
+  ],
+  '/api/admin/verifications': [
+    {},
+    ...['submitted', 'approved', 'rejected', 'withdrawn'].map((status) => ({ status })),
+  ],
+  '/api/admin/logins': [
+    { limit: '50', offset: '0' },
+    { success: '0', limit: '50', offset: '0' },
+    { success: '1', limit: '50', offset: '0' },
+  ],
   '/api/admin/reports/area-risk': [{ level: 'area' }, { level: 'thana' }, { level: 'district' }],
   '/api/admin/reports/exposure': [{ minShops: '2' }, { minShops: '3' }],
 };
 
 // endpoints that make no sense without user input
-const SKIP = new Set(['/api/shops/:shopId/payments/preview']);
+// (the CSV export isn't JSON, the demo shows its button switched off)
+const SKIP = new Set(['/api/shops/:shopId/payments/preview', '/api/shops/:shopId/settings/export']);
 
 async function snapshot(role: Role) {
   const cookie = await login(ROLES[role]);
@@ -137,12 +157,36 @@ async function snapshot(role: Role) {
         ).accounts.map((a) => a.shopCustomerId)
       : [];
 
+  // ids for the admin pages: every shop, every verification request, the people in the lists
+  const adminIds = {
+    shopId: [] as number[],
+    verificationId: [] as number[],
+    userId: [] as number[],
+  };
+  if (role === 'admin') {
+    const shops = (await get(cookie, '/api/admin/shops')).body as { shopId: number }[];
+    const reqs = (await get(cookie, '/api/admin/verifications')).body as {
+      rows: { verificationId: number }[];
+    };
+    const users = (await get(cookie, '/api/admin/users', { limit: '200', offset: '0' })).body as {
+      rows: { userId: number; role: string }[];
+    };
+    adminIds.shopId = shops.map((s) => s.shopId);
+    adminIds.verificationId = reqs.rows.map((r) => r.verificationId);
+    // everyone but customers (the portal users page only lists a few of them)
+    adminIds.userId = users.rows.filter((u) => u.role !== 'customer').map((u) => u.userId);
+  }
+
   // how to fill in each :param (shop routes run once per shop)
   const RESOLVE: Record<string, (shopId: number) => (number | string)[]> = {
     shopCustomerId: (shopId) =>
       role === 'customer' ? myAccounts : perShop.get(shopId)!.accounts.map((a) => a.id),
     saleId: (shopId) => perShop.get(shopId)!.sales,
     paymentId: (shopId) => perShop.get(shopId)!.payments,
+    // admin routes only (/api/shops/:shopId is filled from the user's own shops below)
+    shopId: () => adminIds.shopId,
+    verificationId: () => adminIds.verificationId,
+    userId: () => adminIds.userId,
   };
 
   const routes = [
@@ -150,8 +194,9 @@ async function snapshot(role: Role) {
   ].filter((p) => ROLE_PREFIX[role].some((pre) => p.startsWith(pre)) && !SKIP.has(p));
 
   for (const route of routes) {
-    for (const shopId of route.includes(':shopId') ? shopIds : [0]) {
-      const withShop = route.replace(':shopId', String(shopId));
+    const shopRoute = route.startsWith('/api/shops/:shopId');
+    for (const shopId of shopRoute ? shopIds : [0]) {
+      const withShop = shopRoute ? route.replace(':shopId', String(shopId)) : route;
       const params = [...withShop.matchAll(/:(\w+)/g)].map((m) => m[1]!);
       if (params.some((p) => !RESOLVE[p])) {
         console.warn(
