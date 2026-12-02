@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -202,7 +202,7 @@ export default function DisputesPage() {
     },
   });
 
-  const list = disputesQuery.data ?? [];
+  const list = useMemo(() => disputesQuery.data ?? [], [disputesQuery.data]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -225,10 +225,13 @@ export default function DisputesPage() {
   }, [filtered, selectedId]);
 
   // Reset resolution form when switching to a different dispute
-  useEffect(() => {
+  // (done while rendering, the way the React docs suggest, instead of in an effect)
+  const [formForId, setFormForId] = useState(selectedDispute?.disputeId);
+  if (formForId !== selectedDispute?.disputeId) {
+    setFormForId(selectedDispute?.disputeId);
     setDecision('accepted');
     setResolutionNote('');
-  }, [selectedDispute?.disputeId]);
+  }
 
   const parsedSaleId = Number(saleIdInput);
   const canCreate =

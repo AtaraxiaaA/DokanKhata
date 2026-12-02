@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   CalendarCheck,
@@ -80,8 +81,10 @@ async function readJsonOrThrow<T>(res: Response): Promise<T> {
     let message = `Request failed (${res.status})`;
     try {
       const body = await res.json();
-      if (body && typeof body.code === 'string') code = body.code;
-      if (body && typeof body.message === 'string') message = body.message;
+      // our API sends { error: { code, message } }
+      const err = body?.error && typeof body.error === 'object' ? body.error : body;
+      if (err && typeof err.code === 'string') code = err.code;
+      if (err && typeof err.message === 'string') message = err.message;
       else if (body && typeof body.error === 'string') message = body.error;
     } catch {
       // ignore non-JSON error body
@@ -95,12 +98,7 @@ export default function PromisesPage() {
   const shop = useShop();
   const [activeTab, setActiveTab] = useState<PromiseStatus>('pending');
 
-  const [promises, setPromises] = useState<PromiseRow[]>([]);
-  const [loadingPromises, setLoadingPromises] = useState(true);
-  const [promisesError, setPromisesError] = useState<unknown>(null);
 
-  const [breakers, setBreakers] = useState<RepeatBreakerRow[]>([]);
-  const [loadingBreakers, setLoadingBreakers] = useState(true);
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [phoneInput, setPhoneInput] = useState('');
@@ -112,45 +110,39 @@ export default function PromisesPage() {
   const lookup = useCustomerLookup(shop.shopId, normalizedPhone);
   const account = lookup.data?.account;
 
-  const loadPromises = async (status: PromiseStatus) => {
-    setLoadingPromises(true);
-    setPromisesError(null);
-    try {
-      const res = await api.shops[':shopId'].promises.$get({
-        param: { shopId: String(shop.shopId) },
-        query: { status },
-      });
-      const data = await readJsonOrThrow<PromiseRow[]>(res);
-      setPromises(data);
-    } catch (err) {
-      setPromisesError(err);
-    } finally {
-      setLoadingPromises(false);
-    }
-  };
+  // react-query does the loading/error state and refetches when the tab changes
+  const qc = useQueryClient();
+  const promisesQuery = useQuery({
+    queryKey: ['shops', shop.shopId, 'promises', activeTab],
+    queryFn: async () =>
+      readJsonOrThrow<PromiseRow[]>(
+        await api.shops[':shopId'].promises.$get({
+          param: { shopId: String(shop.shopId) },
+          query: { status: activeTab },
+        }),
+      ),
+  });
+  const promises = promisesQuery.data ?? [];
+  const loadingPromises = promisesQuery.isPending;
+  const promisesError = promisesQuery.error;
 
-  const loadBreakers = async () => {
-    setLoadingBreakers(true);
-    try {
-      const res = await api.shops[':shopId'].promises['repeat-breakers'].$get({
-        param: { shopId: String(shop.shopId) },
-      });
-      const data = await readJsonOrThrow<RepeatBreakerRow[]>(res);
-      setBreakers(data);
-    } catch {
-      // non-blocking banner
-    } finally {
-      setLoadingBreakers(false);
-    }
-  };
+  // the repeat-breakers banner is optional, so its errors are ignored
+  const breakersQuery = useQuery({
+    queryKey: ['shops', shop.shopId, 'promises', 'repeat-breakers'],
+    queryFn: async () =>
+      readJsonOrThrow<RepeatBreakerRow[]>(
+        await api.shops[':shopId'].promises['repeat-breakers'].$get({
+          param: { shopId: String(shop.shopId) },
+        }),
+      ),
+  });
+  const breakers = breakersQuery.data ?? [];
+  const loadingBreakers = breakersQuery.isPending;
 
-  useEffect(() => {
-    loadPromises(activeTab);
-  }, [shop.shopId, activeTab]);
-
-  useEffect(() => {
-    loadBreakers();
-  }, [shop.shopId]);
+  const loadPromises = (status: PromiseStatus) =>
+    qc.invalidateQueries({ queryKey: ['shops', shop.shopId, 'promises', status] });
+  const loadBreakers = () =>
+    qc.invalidateQueries({ queryKey: ['shops', shop.shopId, 'promises', 'repeat-breakers'] });
 
   const parsedAmount = Number(amountInput);
   const canCreate =

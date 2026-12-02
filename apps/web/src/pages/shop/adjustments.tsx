@@ -133,23 +133,21 @@ export default function AdjustmentsPage() {
   const [search, setSearch] = useState('');
 
   // New adjustment modal state
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [saleIdInput, setSaleIdInput] = useState('');
+  // deep link from DisputesPage: /shop/:shopId/adjustments?saleId=123 opens the dialog straight away
+  const prefillSaleId = canCreateAdjustment ? searchParams.get('saleId') : null;
+  const [dialogOpen, setDialogOpen] = useState(!!prefillSaleId);
+  const [saleIdInput, setSaleIdInput] = useState(prefillSaleId ?? '');
   const [adjTypeInput, setAdjTypeInput] = useState<AdjustmentType>('return');
   const [amountInput, setAmountInput] = useState('');
   const [reasonInput, setReasonInput] = useState('');
 
-  // Support deep link from DisputesPage: /shop/:shopId/adjustments?saleId=123
+  // then take ?saleId off the URL so a refresh doesn't open it again
   useEffect(() => {
-    const prefillSaleId = searchParams.get('saleId');
-    if (prefillSaleId && canCreateAdjustment) {
-      setSaleIdInput(prefillSaleId);
-      setDialogOpen(true);
-      const next = new URLSearchParams(searchParams);
-      next.delete('saleId');
-      setSearchParams(next, { replace: true });
-    }
-  }, [searchParams, setSearchParams, canCreateAdjustment]);
+    if (!searchParams.has('saleId')) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('saleId');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   const adjustmentsQuery = useQuery({
     queryKey: ['shops', shop.shopId, 'adjustments', activeType, fromDate, toDate],
@@ -207,7 +205,7 @@ export default function AdjustmentsPage() {
     },
   });
 
-  const rows = adjustmentsQuery.data?.rows ?? [];
+  const rows = useMemo(() => adjustmentsQuery.data?.rows ?? [], [adjustmentsQuery.data]);
   const totalCount = adjustmentsQuery.data?.total ?? 0;
   const sumAmount = adjustmentsQuery.data?.sumAmount ?? 0;
 

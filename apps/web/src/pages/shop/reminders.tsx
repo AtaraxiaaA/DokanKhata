@@ -183,7 +183,7 @@ export default function RemindersPage() {
     },
   });
 
-  const list = remindersQuery.data ?? [];
+  const list = useMemo(() => remindersQuery.data ?? [], [remindersQuery.data]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
