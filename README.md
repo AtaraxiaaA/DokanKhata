@@ -50,6 +50,7 @@ The business rules live **inside the database** (constraints, triggers, stored p
 - **Automated nightly jobs.** Marks sales overdue, settles promises, queues SMS reminders, refreshes trust scores and generates monthly statements.
 - **Audit trail.** Every change to a customer's credit limit, due days or account status is logged, along with who made it. So are shop status changes, verification decisions, user and admin changes, and platform settings.
 - **Shop verification.** A new shop sends its trade licence, NID and location details from Settings. An admin approves it (the shop goes live) or declines it with a comment and the parts to fix. Every submission is kept, and only one can wait for review at a time.
+- **Customer portal.** Customers log in or sign up with their phone (a code, then a password) and see their baki at every shop: bills with items, a running-balance khata, receipts, month-end statements, an activity feed with their SMS reminders, their trust score and how it's worked out, spending by category, and the people they guarantee. They can pay by bKash/Nagad/Rocket (prototype), promise a payment date and dispute a bill. It reads the same tables the shops write, with no extra ones.
 - **Admin roles and login security.** Super admin, reviewer and support roles, each allowed only its own part. The database always keeps one active super admin. Every login attempt is logged, and an account locks for a while after too many wrong passwords.
 - **Bangladesh-specific validation.** Mobile numbers must match `01[3-9]XXXXXXXX`, NIDs must be 10, 13 or 17 digits, areas use the 8 divisions, and payments accept cash, bKash, Nagad and Rocket (mobile payments need a TrxID).
 
@@ -163,7 +164,7 @@ Every seeded user has the password **`dokan123`**. The hashes are real PHP `pass
 | Owner | Rezaul Karim | `01812345602` | Notun Bazar Fresh Mart, hasn't applied yet |
 | Owner | Rahim Uddin | `01534490777` | Rahim General Store |
 | Manager | Jamal Hossain | `01568634607` | Rahim General Store |
-| Customer | Fahim Sikder | `01394132777` | Customer portal (accounts at 2 shops) |
+| Customer | Fahim Sikder | `01394132777` | Customer portal at `/customer` (accounts at 2 shops, guarantees someone who is late) |
 
 ### What the sample data contains
 

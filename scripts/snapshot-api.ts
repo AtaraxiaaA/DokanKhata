@@ -105,6 +105,14 @@ const VARIANTS: Record<string, Query[]> = {
     {},
     ...['submitted', 'approved', 'rejected', 'withdrawn'].map((status) => ({ status })),
   ],
+  '/api/portal/activity': [
+    {},
+    ...['sale', 'payment', 'reminder', 'adjustment', 'dispute_resolved', 'promise_resolved'].map(
+      (kind) => ({ kind }),
+    ),
+  ],
+  '/api/portal/spending': [{ months: '3' }, { months: '6' }, { months: '12' }],
+  '/api/portal/payments': [{ limit: '30', offset: '0' }],
   '/api/admin/logins': [
     { limit: '50', offset: '0' },
     { success: '0', limit: '50', offset: '0' },
@@ -157,6 +165,20 @@ async function snapshot(role: Role) {
         ).accounts.map((a) => a.shopCustomerId)
       : [];
 
+  // ids for the customer portal: my bills and my payments
+  const portalIds = { saleId: [] as number[], paymentId: [] as number[] };
+  if (role === 'customer') {
+    for (const id of myAccounts) {
+      const a = (await get(cookie, `/api/portal/accounts/${id}`)).body as {
+        bills: { saleId: number }[];
+        payments: { paymentId: number }[];
+      };
+      // the latest few are enough for the demo
+      portalIds.saleId.push(...a.bills.slice(0, 15).map((b) => b.saleId));
+      portalIds.paymentId.push(...a.payments.slice(0, 15).map((p) => p.paymentId));
+    }
+  }
+
   // ids for the admin pages: every shop, every verification request, the people in the lists
   const adminIds = {
     shopId: [] as number[],
@@ -181,8 +203,9 @@ async function snapshot(role: Role) {
   const RESOLVE: Record<string, (shopId: number) => (number | string)[]> = {
     shopCustomerId: (shopId) =>
       role === 'customer' ? myAccounts : perShop.get(shopId)!.accounts.map((a) => a.id),
-    saleId: (shopId) => perShop.get(shopId)!.sales,
-    paymentId: (shopId) => perShop.get(shopId)!.payments,
+    saleId: (shopId) => (role === 'customer' ? portalIds.saleId : perShop.get(shopId)!.sales),
+    paymentId: (shopId) =>
+      role === 'customer' ? portalIds.paymentId : perShop.get(shopId)!.payments,
     // admin routes only (/api/shops/:shopId is filled from the user's own shops below)
     shopId: () => adminIds.shopId,
     verificationId: () => adminIds.verificationId,
