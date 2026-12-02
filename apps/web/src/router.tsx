@@ -1,12 +1,17 @@
 // all the pages. each one is lazy loaded so it gets its own JS chunk.
 // who's building what is in docs/ASSIGNMENTS.md
-import { createBrowserRouter, Navigate, type RouteObject } from 'react-router';
+import { createBrowserRouter, Navigate, useParams, type RouteObject } from 'react-router';
 import { GuestOnly, RequireRole, RequireShopMember } from '@/auth/guards';
 import { AdminLayout } from '@/layouts/admin-layout';
 import { AuthLayout } from '@/layouts/auth-layout';
 import { PortalLayout } from '@/layouts/portal-layout';
 import { ShopLayout } from '@/layouts/shop-layout';
 import NotFoundPage from '@/pages/not-found';
+
+function StatementRedirect() {
+  const { shopCustomerId } = useParams();
+  return <Navigate to={`/me/shops/${shopCustomerId}`} replace />;
+}
 
 type PageModule = { default: React.ComponentType };
 const page = (load: () => Promise<PageModule>): Pick<RouteObject, 'lazy'> => ({
@@ -25,7 +30,9 @@ export const router = createBrowserRouter(
           children: [
             { path: '/login', ...page(() => import('@/pages/public/login')) },
             { path: '/register', ...page(() => import('@/pages/public/register')) },
-            { path: '/claim', ...page(() => import('@/pages/public/claim')) },
+            { path: '/customer', ...page(() => import('@/pages/public/customer')) },
+            // the old "claim your account" link now opens customer sign-up
+            { path: '/claim', element: <Navigate to="/customer?mode=signup" replace /> },
           ],
         },
       ],
@@ -95,15 +102,21 @@ export const router = createBrowserRouter(
         {
           element: <PortalLayout />,
           children: [
-            { index: true, ...page(() => import('@/pages/portal/balances')) },
-            { path: 'statement', ...page(() => import('@/pages/portal/statement')) },
-            {
-              path: 'statement/:shopCustomerId',
-              ...page(() => import('@/pages/portal/statement')),
-            },
+            { index: true, ...page(() => import('@/pages/portal/home')) },
+            { path: 'shops/:shopCustomerId', ...page(() => import('@/pages/portal/shop-account')) },
+            { path: 'bills/:saleId', ...page(() => import('@/pages/portal/bill')) },
+            { path: 'activity', ...page(() => import('@/pages/portal/activity')) },
             { path: 'pay', ...page(() => import('@/pages/portal/pay')) },
+            { path: 'payments', ...page(() => import('@/pages/portal/payments')) },
+            { path: 'disputes', ...page(() => import('@/pages/portal/disputes')) },
             { path: 'disputes/new', ...page(() => import('@/pages/portal/raise-dispute')) },
+            { path: 'promises', ...page(() => import('@/pages/portal/promises')) },
             { path: 'trust', ...page(() => import('@/pages/portal/trust')) },
+            { path: 'spending', ...page(() => import('@/pages/portal/spending')) },
+            { path: 'guarantees', ...page(() => import('@/pages/portal/guarantees')) },
+            // older links: the statement now lives on each shop's page
+            { path: 'statement', element: <Navigate to="/me" replace /> },
+            { path: 'statement/:shopCustomerId', element: <StatementRedirect /> },
             { path: 'account', ...page(() => import('@/pages/portal/account')) },
           ],
         },

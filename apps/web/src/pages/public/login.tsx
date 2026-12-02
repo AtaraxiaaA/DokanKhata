@@ -181,8 +181,8 @@ function PasswordLogin() {
         </p>
         <p>
           Buying on baki somewhere?{' '}
-          <Link to="/claim" className="font-medium text-primary hover:underline">
-            Claim your account
+          <Link to="/customer" className="font-medium text-primary hover:underline">
+            Customer portal
           </Link>
         </p>
       </div>
