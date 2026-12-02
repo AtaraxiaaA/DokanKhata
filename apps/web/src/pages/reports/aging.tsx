@@ -84,14 +84,16 @@ export default function AgingReportPage() {
         header: () => <div className="text-right">{b.label}</div>,
         cell: ({ row }) => (
           <div className="text-right">
-            {row.original[b.key] > 0 ? (
-              <Money
-                value={row.original[b.key]}
-                className={b.key === 'notYetDue' ? undefined : 'text-destructive'}
-              />
-            ) : (
-              <span className="text-muted-foreground">–</span>
-            )}
+                      <Money
+              value={row.original[b.key]}
+              className={
+                row.original[b.key] === 0
+                  ? 'text-muted-foreground'
+                  : b.key === 'notYetDue'
+                    ? undefined
+                    : 'text-destructive'
+              }
+            />
           </div>
         ),
       })),
