@@ -372,6 +372,101 @@ if (owing)
     cust.post('/portal/pay', { shopCustomerId: owing.shopCustomerId, amount: 1, method: 'bkash' }),
     [201, 422],
   );
+// the rest of the portal: everything is scoped to the customer's own accounts
+await check('portal home', cust.get('/portal/home'), 200, (d) =>
+  d.accounts.length && Array.isArray(d.dueSoon) && d.counts ? '' : 'missing parts',
+);
+const myAcct = await check(
+  'portal account page',
+  cust.get(`/portal/accounts/${mine.shopCustomerId}`),
+  200,
+  (d) => (d.account && d.statement?.lines && d.bills.length ? '' : 'missing parts'),
+);
+await check('portal someone else account', cust.get(`/portal/accounts/${acct}`), 404);
+await check('portal bill', cust.get(`/portal/bills/${myAcct.bills[0].saleId}`), 200, (d) =>
+  d.items.length ? '' : 'no items',
+);
+await check('portal someone else bill', cust.get(`/portal/bills/${sale.saleId}`), 404);
+const myPays = await check('portal payments', cust.get('/portal/payments?limit=5'), 200);
+if (myPays.rows[0])
+  await check(
+    'portal receipt',
+    cust.get(`/portal/payments/${myPays.rows[0].paymentId}`),
+    200,
+    (d) => (d.allocations.length ? '' : 'no allocations'),
+  );
+await check('portal disputes', cust.get('/portal/disputes'), 200);
+await check('portal activity', cust.get('/portal/activity?limit=10'), 200, (d) =>
+  d.rows.length ? '' : 'empty feed',
+);
+await check('portal activity filter', cust.get('/portal/activity?kind=payment'), 200, (d) =>
+  d.rows.every((r) => r.kind === 'payment') ? '' : 'filter ignored',
+);
+await check('portal spending', cust.get('/portal/spending?months=6'), 200, (d) =>
+  d.monthly.length === 6 ? '' : 'expected 6 months',
+);
+await check('portal guarantees', cust.get('/portal/guarantees'), 200);
+await check('portal profile', cust.get('/portal/profile'), 200);
+await check('portal profile bad NID', cust.patch('/portal/profile', { nid: '123' }), 400);
+await check(
+  'portal profile address',
+  cust.patch('/portal/profile', { address: 'House 1, Road 2, Mirpur' }),
+  200,
+);
+// promises the customer makes themselves
+const promiseAcct = (await cust.get('/portal/balances')).data.accounts.find((a) => a.balance >= 2);
+if (promiseAcct) {
+  const inDays = (n) => new Date(Date.now() + n * 86400000).toLocaleDateString('en-CA');
+  await check(
+    'portal promise too far',
+    cust.post('/portal/promises', {
+      shopCustomerId: promiseAcct.shopCustomerId,
+      promisedAmount: 1,
+      promisedDate: inDays(45),
+    }),
+    422,
+  );
+  await check(
+    'portal promise more than owed',
+    cust.post('/portal/promises', {
+      shopCustomerId: promiseAcct.shopCustomerId,
+      promisedAmount: 999999,
+      promisedDate: inDays(5),
+    }),
+    422,
+  );
+  await check(
+    'portal promise',
+    cust.post('/portal/promises', {
+      shopCustomerId: promiseAcct.shopCustomerId,
+      promisedAmount: 1,
+      promisedDate: inDays(5),
+    }),
+    201,
+  );
+  await check(
+    'portal second promise refused',
+    cust.post('/portal/promises', {
+      shopCustomerId: promiseAcct.shopCustomerId,
+      promisedAmount: 1,
+      promisedDate: inDays(6),
+    }),
+    422,
+  );
+  await check('portal promises list', cust.get('/portal/promises'), 200, (d) =>
+    d.some((p) => p.byMe && p.status === 'pending') ? '' : 'my promise missing',
+  );
+}
+await check(
+  'portal promise not my account',
+  cust.post('/portal/promises', {
+    shopCustomerId: acct,
+    promisedAmount: 1,
+    promisedDate: '2030-01-01',
+  }),
+  404,
+);
+await check('portal needs customer login', owner.get('/portal/home'), 403);
 await check('customer on shop route', cust.get(`${S}/customers`), 403);
 await check('customer on admin route', cust.get('/admin/overview'), 403);
 
@@ -818,11 +913,68 @@ await check('claimed customer sees balance', claimer.get('/portal/balances'), 20
   d.accounts.length === 1 ? '' : 'expected 1 account',
 );
 await check('claim again', session().post('/auth/claim/start', { phone }), 409);
+// someone no shop has added yet can sign up too, and a shop that adds them later gets the same person
+const fresh = session();
+const freshPhone = newPhone();
 await check(
-  'claim unknown number',
-  session().post('/auth/claim/start', { phone: '01799999998' }),
+  'sign up new person start',
+  fresh.post('/auth/claim/start', { phone: freshPhone }),
+  200,
+  (d) => (d.isNew === true ? '' : 'expected isNew'),
+);
+await check(
+  'sign up new person without a name',
+  fresh.post('/auth/claim', { phone: freshPhone, otp: '123456', password: 'password1' }),
+  400,
+);
+await check(
+  'sign up new person',
+  fresh.post('/auth/claim', {
+    phone: freshPhone,
+    otp: '123456',
+    password: 'password1',
+    fullName: 'Fresh Customer',
+  }),
+  201,
+  (d) => (d.role === 'customer' && d.customerId ? '' : 'not a linked customer'),
+);
+await check('new person has no shops yet', fresh.get('/portal/home'), 200, (d) =>
+  d.accounts.length === 0 ? '' : 'expected no accounts',
+);
+await check(
+  'shop adds the signed-up person',
+  owner.post(`${S}/customers`, { phone: freshPhone, fullName: 'Fresh Customer' }),
+  201,
+  (d) => (d.existingPerson ? '' : 'should reuse the person'),
+);
+await check('their khata shows up', fresh.get('/portal/home'), 200, (d) =>
+  d.accounts.length === 1 ? '' : 'expected 1 account',
+);
+// forgot password (customers only)
+await check('reset start', session().post('/auth/reset/start', { phone: freshPhone }), 200);
+await check(
+  'reset for a shop owner refused',
+  session().post('/auth/reset/start', { phone: '01534490777' }),
+  422,
+);
+await check(
+  'reset unknown number',
+  session().post('/auth/reset/start', { phone: '01799999998' }),
   404,
 );
+await check(
+  'reset wrong code',
+  session().post('/auth/reset', { phone: freshPhone, otp: '000000', password: 'password2' }),
+  422,
+);
+const resetter = session();
+await check(
+  'reset password',
+  resetter.post('/auth/reset', { phone: freshPhone, otp: '123456', password: 'password2' }),
+  200,
+);
+await check('old session logged out by reset', fresh.get('/auth/me'), 401);
+await check('reset session works', resetter.get('/portal/home'), 200);
 
 // ---------------------------------------------------------------- summary
 const failed = results.filter((r) => !r.ok);

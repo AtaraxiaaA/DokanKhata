@@ -236,7 +236,7 @@ export default function LandingPage() {
                 </Link>
               </Button>
               <Button asChild size="lg" variant="outline" className="h-11 px-5">
-                <Link to="/claim">
+                <Link to="/customer">
                   <Smartphone /> I’m a customer
                 </Link>
               </Button>

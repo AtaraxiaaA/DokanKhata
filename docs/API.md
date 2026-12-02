@@ -45,8 +45,10 @@ Who can call what: `S` = owner or any staff of that shop, `M` = owner or manager
 | POST | `/auth/logout` | | `{ ok }` |
 | GET | `/auth/me` | | `SessionUser` or 401 |
 | POST | `/auth/register-shop` | `{ owner: { fullName, phone, email?, password }, shop: { name, shopType, tradeLicenceNo?, areaId, address, phone? } }` | `SessionUser` (shop is `pending`), logged in. 403 when an admin has paused sign-ups |
-| POST | `/auth/claim/start` | `{ phone }` | `{ firstName, shops[], demoCode }`. 404 if no shop has them, 409 if already claimed |
-| POST | `/auth/claim` | `{ phone, otp, password }` | `SessionUser` (customer), logged in. The demo OTP is `123456` |
+| POST | `/auth/claim/start` | `{ phone }` | Customer sign-up step 1: `{ isNew, firstName, shops[], demoCode }`. `isNew` = no shop has added this number yet. 409 if the number already has a login |
+| POST | `/auth/claim` | `{ phone, otp, password, fullName? }` (`fullName` needed when `isNew`) | `SessionUser` (customer), logged in. Links the shop's customer record, or makes a new one that shops reuse when they add the number. The demo OTP is `123456` |
+| POST | `/auth/reset/start` | `{ phone }` | `{ ok, demoCode }`. Customer logins only (422 for owner/staff/admin), 404 if no login |
+| POST | `/auth/reset` | `{ phone, otp, password }` | `SessionUser`, logged in. Logs out every other device |
 | GET | `/meta/health` | | DB name, event scheduler on/off |
 | GET | `/meta/areas` | | areas for dropdowns |
 | GET | `/meta/categories` | | product categories |
@@ -151,14 +153,29 @@ Who can call what: `S` = owner or any staff of that shop, `M` = owner or manager
 
 ## Customer portal: `/portal/*`, customer logins only
 
-| Method | Path | Body | Returns |
+Everything is filtered by the logged-in customer's own `customer_id`. Another person's account, bill or payment answers 404.
+
+| Method | Path | Body / query | Returns |
 |---|---|---|---|
+| GET | `/portal/home` | | `{ totalOwed, overdueAmount, shopsOwed, accounts[], dueSoon[], counts, trust, recent[] }`. Each account has the shop's phone, address, accepted wallets and wallet numbers |
 | GET | `/portal/balances` | | `{ totalOwed, shopsOwed, accounts[] }` |
+| GET | `/portal/accounts/:shopCustomerId` | | `{ account, statement (Q7), bills, payments, statements (monthly), promises, disputes, guarantors }` |
 | GET | `/portal/statement/:shopCustomerId` | | `{ account, lines }` (same as the ledger, own accounts only) |
-| GET | `/portal/trust` | | `{ score, byShop (Q5), perfectPayer (Q17), firstSale }` |
+| GET | `/portal/bills/:saleId` | | `{ sale, items, paidBy, adjustments, disputes, canDispute }` |
 | GET | `/portal/sales/:shopCustomerId` | | recent sales with `hasOpenDispute` (for the dispute form) |
+| GET | `/portal/payments` | `?shopCustomerId&method&limit&offset` | `{ rows, total, sumAmount }` |
+| GET | `/portal/payments/:paymentId` | | receipt: `{ payment (with the shop's receiptNote), allocations }` |
+| GET | `/portal/disputes` | | my disputes, open first, with the shop's answer |
 | POST | `/portal/disputes` | `{ saleId, reason }` | `{ disputeId }` |
-| POST | `/portal/pay` | `{ shopCustomerId, amount, method: bkash\|nagad\|rocket }` | `{ paymentId, trxRef, allocations }`. **Prototype**: no real gateway, it makes up a TrxID |
+| GET | `/portal/promises` | | promises I made or the shop noted (`byMe`) |
+| POST | `/portal/promises` | `{ shopCustomerId, promisedAmount, promisedDate }` | `{ promiseId }`. Must owe the shop, amount ≤ balance, date today to +30 days, one pending per shop. `ev_check_promises` settles it like any other |
+| GET | `/portal/activity` | `?kind&limit&offset` | `{ rows, total }`: bills, payments, adjustments, disputes, promises, SMS reminders (one UNION) |
+| GET | `/portal/trust` | | `{ score, byShop (Q5), perfectPayer (Q17), firstSale }` |
+| GET | `/portal/spending` | `?months=3..12` | `{ monthly, categories, products, shops, summary }` |
+| GET | `/portal/guarantees` | | `{ iGuarantee, guaranteedBy }` |
+| GET | `/portal/profile` | | my customer record (name, phone, NID, area, address) |
+| PATCH | `/portal/profile` | `{ address?, areaId?, nid? }` | `{ ok }`. NID only if not saved yet; the name stays what shops know |
+| POST | `/portal/pay` | `{ shopCustomerId, amount, method: bkash\|nagad\|rocket }` | `{ paymentId, trxRef, allocations }`. **Prototype**: no real gateway, it makes up a TrxID. Refused if the shop doesn't take that wallet |
 
 ## Admin: `/admin/*`, admin logins only
 
