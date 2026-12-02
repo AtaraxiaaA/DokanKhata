@@ -62,16 +62,34 @@ export type RegisterShopInput = z.input<typeof registerShopSchema>;
 // POST /auth/claim/start: check the number and "send" the OTP
 export const claimStartSchema = z.object({ phone: phoneSchema });
 
-// POST /auth/claim: finish with the OTP and a password
+const otpSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{6}$/, 'The code is 6 digits');
+
+// POST /auth/claim: finish customer sign-up with the OTP and a password.
+// fullName is only needed for someone no shop has added yet
 export const claimSchema = z.object({
   phone: phoneSchema,
-  otp: z
+  otp: otpSchema,
+  password: z.string().min(8, 'Use at least 8 characters').max(72),
+  fullName: z
     .string()
     .trim()
-    .regex(/^\d{6}$/, 'The code is 6 digits'),
-  password: z.string().min(8, 'Use at least 8 characters').max(72),
+    .max(100)
+    .optional()
+    .refine((v) => !v || v.length >= 3, 'Enter your full name'),
 });
 export type ClaimInput = z.input<typeof claimSchema>;
+
+// POST /auth/reset/start and /auth/reset: a customer forgot their password
+export const resetStartSchema = z.object({ phone: phoneSchema });
+export const resetPasswordSchema = z.object({
+  phone: phoneSchema,
+  otp: otpSchema,
+  password: z.string().min(8, 'Use at least 8 characters').max(72),
+});
+export type ResetPasswordInput = z.input<typeof resetPasswordSchema>;
 
 // PATCH /account: your own name and email
 export const updateProfileSchema = z.object({

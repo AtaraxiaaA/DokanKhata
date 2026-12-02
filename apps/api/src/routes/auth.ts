@@ -1,5 +1,5 @@
 // login, logout, register, claim
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import {
   claimSchema,
   claimStartSchema,
@@ -8,6 +8,8 @@ import {
   parseDbDate,
   PHONE_REGEX,
   registerShopSchema,
+  resetPasswordSchema,
+  resetStartSchema,
   type LoginFailureReason,
   type UserRole,
 } from '@dokankhata/shared';
@@ -169,14 +171,17 @@ export const authRoutes = new Hono<AppEnv>()
   })
 
   // POST /api/auth/claim/start
-  // step 1 of the customer login: is this number a customer somewhere, and do they already have a login?
-  // there's no SMS gateway yet so the code is always DEMO_OTP, and we hand it back in dev so the page can show it
+  // step 1 of customer sign-up: is this number a customer somewhere already, and do they have a login?
+  // someone no shop has added yet can sign up too (isNew), and a shop that adds that number later
+  // gets the same person. there's no SMS gateway yet so the code is always DEMO_OTP, and we hand
+  // it back in dev so the page can show it
   .post('/claim/start', validate('json', claimStartSchema), async (c) => {
     const { phone } = c.req.valid('json');
     const customer = await claimableCustomer(phone);
     return c.json({
-      firstName: customer.fullName.split(' ')[0] ?? customer.fullName,
-      shops: customer.shops,
+      isNew: !customer,
+      firstName: customer ? (customer.fullName.split(' ')[0] ?? customer.fullName) : null,
+      shops: customer?.shops ?? [],
       demoCode: process.env.NODE_ENV === 'production' ? undefined : DEMO_OTP,
     });
   })
@@ -184,64 +189,133 @@ export const authRoutes = new Hono<AppEnv>()
   // POST /api/auth/claim
   // step 2: check the code, make a customer login and link it to their customer row
   .post('/claim', validate('json', claimSchema), async (c) => {
-    const { phone, otp, password } = c.req.valid('json');
+    const { phone, otp, password, fullName } = c.req.valid('json');
     if (otp !== DEMO_OTP)
       throw new AppError(422, 'BAD_CODE', 'That code is not right. Check the SMS and try again.');
     const customer = await claimableCustomer(phone);
+    // a brand new person tells us their name, otherwise we use the one the shop saved
+    const name = customer?.fullName ?? fullName;
+    if (!name) throw new AppError(400, 'VALIDATION', 'Enter your full name');
 
     const passwordHash = await hashPassword(password);
-    const userId = await withTx(customer.fullName, async (conn) => {
+    const userId = await withTx(name, async (conn) => {
       const u = await execute(
         `INSERT INTO users (full_name, phone, password_hash, role) VALUES (?, ?, ?, 'customer')`,
-        [customer.fullName, phone, passwordHash],
+        [name, phone, passwordHash],
         conn,
       );
-      // user_id IS NULL here too, in case two claims race each other
-      const upd = await execute(
-        'UPDATE customers SET user_id = ? WHERE customer_id = ? AND user_id IS NULL',
-        [u.insertId, customer.customerId],
-        conn,
-      );
-      if (upd.affectedRows !== 1)
-        throw new AppError(409, 'DUPLICATE', 'This account was already claimed');
+      if (customer) {
+        // user_id IS NULL here too, in case two claims race each other
+        const upd = await execute(
+          'UPDATE customers SET user_id = ? WHERE customer_id = ? AND user_id IS NULL',
+          [u.insertId, customer.customerId],
+          conn,
+        );
+        if (upd.affectedRows !== 1)
+          throw new AppError(409, 'DUPLICATE', 'This account was already claimed');
+      } else {
+        // new to DokanKhata: the one customer identity every shop will share (uk_customers_phone)
+        await execute(
+          'INSERT INTO customers (phone, full_name, user_id) VALUES (?, ?, ?)',
+          [phone, name, u.insertId],
+          conn,
+        );
+      }
       return u.insertId;
     });
 
     await createSession(c, userId);
+    await logLogin(c, userId, phone);
     return c.json(
-      await buildSessionUser({
-        userId,
-        fullName: customer.fullName,
-        phone,
-        email: null,
-        role: 'customer',
-      }),
+      await buildSessionUser({ userId, fullName: name, phone, email: null, role: 'customer' }),
       201,
     );
+  })
+
+  // POST /api/auth/reset/start - a customer forgot their password: send a code.
+  // only customer logins can do this themselves. owners, staff and admins ask a person
+  // (shop owner or DokanKhata support) because their accounts can move money
+  .post('/reset/start', validate('json', resetStartSchema), async (c) => {
+    const { phone } = c.req.valid('json');
+    const user = await queryOne<{ role: UserRole; status: string }>(
+      'SELECT role, status FROM users WHERE phone = ?',
+      [phone],
+    );
+    if (!user) throw new AppError(404, 'NOT_FOUND', 'No login uses this number. Sign up first.');
+    if (user.role !== 'customer')
+      throw new AppError(
+        422,
+        'BUSINESS_RULE',
+        'Shop and admin logins can’t be reset here. Ask your shop owner or DokanKhata support.',
+      );
+    if (user.status !== 'active')
+      throw new AppError(
+        403,
+        'SUSPENDED',
+        'This account is suspended. Contact DokanKhata support.',
+      );
+    return c.json({
+      ok: true,
+      demoCode: process.env.NODE_ENV === 'production' ? undefined : DEMO_OTP,
+    });
+  })
+
+  // POST /api/auth/reset - check the code, set the new password, log out every other
+  // device and log this one in. the good login also clears any lockout
+  .post('/reset', validate('json', resetPasswordSchema), async (c) => {
+    const { phone, otp, password } = c.req.valid('json');
+    if (otp !== DEMO_OTP)
+      throw new AppError(422, 'BAD_CODE', 'That code is not right. Check the SMS and try again.');
+    const user = await queryOne<{
+      userId: number;
+      fullName: string;
+      email: string | null;
+      role: UserRole;
+      status: string;
+    }>('SELECT user_id, full_name, email, role, status FROM users WHERE phone = ?', [phone]);
+    if (!user || user.role !== 'customer' || user.status !== 'active')
+      throw new AppError(422, 'BUSINESS_RULE', 'This number can’t reset its password here');
+    const hash = await hashPassword(password);
+    await withTx(user.fullName, async (conn) => {
+      await execute(
+        'UPDATE users SET password_hash = ? WHERE user_id = ?',
+        [hash, user.userId],
+        conn,
+      );
+      await execute('DELETE FROM user_sessions WHERE user_id = ?', [user.userId], conn);
+    });
+    await createSession(c, user.userId);
+    await logLogin(c, user.userId, phone);
+    return c.json(await buildSessionUser({ ...user, phone }));
   });
+
+// a successful login made by sign-up or reset, so login_events and the lockout see it
+async function logLogin(c: Context, userId: number, phone: string) {
+  const { ip, userAgent } = clientInfo(c);
+  await execute(
+    `INSERT INTO login_events (user_id, identifier, success, ip_address, user_agent) VALUES (?, ?, 1, ?, ?)`,
+    [userId, phone, ip, userAgent],
+  );
+  await execute('UPDATE users SET last_login_at = NOW() WHERE user_id = ?', [userId]);
+}
 
 // prototype OTP, see /claim/start
 const DEMO_OTP = '123456';
 
-// the phone has to belong to a customer who doesn't have a login yet,
-// and no other account (owner/staff) can be using that number
+// the customer with this phone if a shop already added them (null if nobody has).
+// refuses a phone that already has a login of any kind
 async function claimableCustomer(phone: string) {
   const customer = await queryOne<{ customerId: number; fullName: string; userId: number | null }>(
     'SELECT customer_id, full_name, user_id FROM customers WHERE phone = ?',
     [phone],
   );
-  if (!customer)
-    throw new AppError(
-      404,
-      'NOT_FOUND',
-      'No shop on DokanKhata has this number yet. Ask your shop to add you first.',
-    );
-  if (customer.userId)
+  if (customer?.userId)
     throw new AppError(409, 'DUPLICATE', 'You already have a login. Log in with this number.');
   const user = await queryOne<{ userId: number }>('SELECT user_id FROM users WHERE phone = ?', [
     phone,
   ]);
   if (user) throw new AppError(409, 'DUPLICATE', 'This number already has a DokanKhata login.');
+  if (!customer) return null;
 
   const shops = await query<{ shopName: string }>(
     `SELECT s.name AS shop_name FROM shop_customers sc JOIN shops s ON s.shop_id = sc.shop_id
